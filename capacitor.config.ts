@@ -14,6 +14,7 @@ const config: CapacitorConfig = {
     allowMixedContent: true,
     backgroundColor: '#0E2238',
     captureInput: true,
+    loggingBehavior: 'none',
   },
 };
 

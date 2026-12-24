@@ -1623,37 +1623,82 @@ body.touch-active .hud-killfeed { top: calc(64px + var(--safe-top)); }
   .menu-preview-list .map-card-name { font-size: 12px; }
   .menu-preview-list .map-card-sub { display: none; }
   .lobby-panel {
-    gap: 8px;
+    padding: 6px 9px;
+    gap: 4px;
     max-height: none;
   }
   .lobby-header {
-    padding-bottom: 8px;
-    gap: 8px;
+    padding-bottom: 4px;
+    gap: 6px;
   }
-  .lobby-code { font-size: 26px; letter-spacing: 0.14em; }
+  .lobby-header .btn-sm,
+  .lobby-header .mode-badge {
+    min-height: 24px;
+    padding: 1px 7px;
+    font-size: 10px;
+  }
+  .lobby-code { font-size: 20px; letter-spacing: 0.14em; }
   .lobby-grid {
-    grid-template-columns: 1fr 1fr 220px;
-    gap: 8px;
+    grid-template-columns: 1fr 1fr 226px;
+    gap: 6px;
   }
+  .lobby-grid.ffa {
+    grid-template-columns: 1fr 226px;
+  }
+  .team-col-head { padding: 3px 7px; font-size: 12px; }
+  .team-slots { padding: 4px; gap: 3px; }
   .invite-box {
     grid-column: auto;
-    padding: 8px;
-    gap: 5px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: center;
+    align-content: center;
+    padding: 4px 6px;
+    gap: 3px;
   }
   .qr-wrap {
-    width: 96px;
-    height: 96px;
+    width: 56px;
+    height: 56px;
+    padding: 2px;
+  }
+  .invite-link-input {
+    min-height: 22px;
+    padding: 1px 5px;
+    font-size: 9px;
+  }
+  .invite-box .btn-sm {
+    width: auto !important;
+    flex: 1 1 46%;
+    min-height: 22px;
+    padding: 1px 5px;
+    font-size: 9px;
+    white-space: nowrap;
+  }
+  .invite-box > div:last-child {
+    display: none;
   }
   .lobby-controls {
-    grid-template-columns: 1.3fr 1fr;
-    gap: 8px;
+    grid-template-columns: 1.35fr 1fr;
+    gap: 6px;
+    align-items: start;
   }
-  .lobby-controls .map-card img { height: 48px; }
-  .lobby-controls .map-card-meta { padding: 4px 6px; }
-  .lobby-footer { padding-top: 8px; }
-  .slot-row { padding: 5px 8px; font-size: 12px; gap: 5px; }
-  .slot-meta { font-size: 11px; gap: 5px; }
+  .lobby-controls .field-label { font-size: 9px; margin-bottom: 1px; line-height: 1.05; }
+  .lobby-controls > div:last-child > div { margin-top: 3px !important; }
+  .lobby-controls .menu-preview-list { gap: 3px; margin-top: 2px !important; }
+  .lobby-controls .map-card img { height: 24px; }
+  .lobby-controls .map-card-meta { padding: 1px 4px; }
+  .lobby-controls .map-card-name { font-size: 9px !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lobby-controls .chip { min-height: 22px; font-size: 10px; padding: 1px 4px; }
+  .lobby-controls .size-strip { gap: 3px; }
+  .lobby-controls .mode-strip,
+  .lobby-controls .weapon-strip { margin-top: 2px; gap: 3px; }
+  .lobby-footer { padding-top: 4px; gap: 6px; }
+  .lobby-footer .btn { min-height: 28px; font-size: 12px; padding: 0 12px; }
+  .lobby-notice { font-size: 10px; min-height: 13px; }
+  .slot-row { min-height: 24px; padding: 2px 6px; font-size: 11px; gap: 4px; }
+  .slot-meta { font-size: 10px; gap: 4px; }
   .slot-meta > span:first-child { display: none; }
+  .team-col .btn-sm { min-height: 22px; padding: 1px 6px; font-size: 10px; }
   .settings-grid { grid-template-columns: 1fr 1fr 1fr; gap: 6px 12px; }
   .hud-editor-bar { flex-wrap: nowrap; white-space: nowrap; gap: 6px; padding: 5px 10px; }
   .hud-editor-size-wrap input[type='range'] { width: 70px; }
