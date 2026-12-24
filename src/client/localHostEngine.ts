@@ -26,13 +26,23 @@ interface HostClientSession {
   pingCount: number;
 }
 
+export interface HostRoomMeta {
+  code: string;
+  hostName: string;
+  mapId: string;
+  mode: string;
+  players: number;
+  maxPlayers: number;
+  phase: string;
+}
+
 export interface HostTransport {
   /** Deliver one or more batched JSON frames to remote WebSocket clients. */
   sendBatch(items: Array<{ id: number; data: string }>): void;
   /** Close a remote WebSocket client. */
   closeClient(id: number, code?: number, reason?: string): void;
-  /** Optional notification whenever active room count changes. */
-  onMeta?: (activeRooms: number) => void;
+  /** Optional notification whenever active room count or room summary changes. */
+  onMeta?: (activeRooms: number, activeRoom: HostRoomMeta | null) => void;
 }
 
 /**
@@ -53,7 +63,7 @@ export class LocalHostEngine {
   private tickTimer: ReturnType<typeof setTimeout> | null = null;
   private nextTickAt = 0;
   private stopped = true;
-  private lastActiveRooms = -1;
+  private lastMetaSig = '';
   private loopbackSink: ((data: string) => void) | null = null;
 
   constructor(transport: HostTransport, maxRooms = 1) {
@@ -335,9 +345,28 @@ export class LocalHostEngine {
 
   private emitMetaIfChanged(): void {
     const count = this.roomManager.rooms.size;
-    if (count !== this.lastActiveRooms) {
-      this.lastActiveRooms = count;
-      this.transport.onMeta?.(count);
+    let activeRoom: HostRoomMeta | null = null;
+    if (count > 0) {
+      const room = this.roomManager.rooms.values().next().value;
+      if (room) {
+        const owner = room.players.get(room.ownerId);
+        activeRoom = {
+          code: room.code,
+          hostName: owner?.name ?? 'Host',
+          mapId: room.mapId,
+          mode: room.gameMode,
+          players: room.players.size,
+          maxPlayers: room.gameMode === 'ffa' ? 8 : room.teamSize * 2,
+          phase: room.phase,
+        };
+      }
+    }
+    const sig = activeRoom
+      ? `${count}|${activeRoom.code}|${activeRoom.hostName}|${activeRoom.mapId}|${activeRoom.mode}|${activeRoom.players}|${activeRoom.maxPlayers}|${activeRoom.phase}`
+      : `${count}|none`;
+    if (sig !== this.lastMetaSig) {
+      this.lastMetaSig = sig;
+      this.transport.onMeta?.(count, activeRoom);
     }
   }
 

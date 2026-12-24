@@ -2,7 +2,21 @@ import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor
 import { PROTOCOL_VERSION } from '../shared/constants.js';
 import type { ServerInfoResponse } from '../shared/types.js';
 type LanInterfaceEntry = ServerInfoResponse['lanInterfaces'][number];
-import { LocalHostEngine } from './localHostEngine.js';
+import { LocalHostEngine, type HostRoomMeta } from './localHostEngine.js';
+
+export interface DiscoveredLanRoom {
+  origin: string;
+  ip: string;
+  port: number;
+  code: string;
+  hostName: string;
+  mapId: string;
+  mode: string;
+  players: number;
+  maxPlayers: number;
+  phase: string;
+  hostType: string;
+}
 
 export const DEFAULT_ONLINE_ORIGIN = 'https://rushpoint.onrender.com';
 
@@ -18,7 +32,11 @@ interface RushpointHostPluginInterface {
     interfaces: LanInterfaceEntry[];
   }>;
   setSelectedLanIp(opts: { address: string }): Promise<{ selectedIp: string }>;
-  setServerMeta(opts: { activeRooms: number }): Promise<{ ok: boolean }>;
+  setServerMeta(opts: { activeRooms: number; activeRoom: HostRoomMeta | null }): Promise<{ ok: boolean }>;
+  discoverRooms(opts?: { code?: string; port?: number }): Promise<{
+    rooms: DiscoveredLanRoom[];
+    gatewayIp: string | null;
+  }>;
   sendWs(opts: { id: number; data: string }): Promise<{ ok: boolean }>;
   sendWsBatch(opts: { items: Array<{ id: number; data: string }> }): Promise<{ ok: boolean }>;
   closeWs(opts: { id: number; code?: number; reason?: string }): Promise<{ ok: boolean }>;
@@ -102,8 +120,8 @@ export class NativeHostController {
         closeClient: (id, code, reason) => {
           void this.plugin.closeWs({ id, code, reason });
         },
-        onMeta: (activeRooms) => {
-          void this.plugin.setServerMeta({ activeRooms });
+        onMeta: (activeRooms, activeRoom) => {
+          void this.plugin.setServerMeta({ activeRooms, activeRoom });
         },
       },
       1
@@ -151,6 +169,11 @@ export class NativeHostController {
         this.engine?.closeLoopback();
       },
     };
+  }
+
+  async discoverRooms(code?: string): Promise<DiscoveredLanRoom[]> {
+    const res = await this.plugin.discoverRooms({ code: code ?? '', port: 3000 });
+    return Array.isArray(res.rooms) ? res.rooms : [];
   }
 
   async refreshInterfaces(): Promise<ServerInfoResponse> {

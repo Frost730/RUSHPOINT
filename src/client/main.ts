@@ -24,7 +24,7 @@ import { normalizeRoomCode, sanitizeNickname } from '../shared/validation.js';
 import { PRIMARY_WEAPONS, WEAPONS } from '../shared/weapons.js';
 import { GameEngine, type HudFrameData } from './engine.js';
 import { NetworkClient } from './network.js';
-import type { NativeHostController } from './nativeHost.js';
+import type { DiscoveredLanRoom, NativeHostController } from './nativeHost.js';
 import { renderQrSvg } from './qr.js';
 import {
   clearSession,
@@ -67,6 +67,9 @@ class RushpointApp {
   private androidHostAddr = (() => {
     try { return localStorage.getItem('rushpoint_last_lan_host') || ''; } catch { return ''; }
   })();
+  private androidShowManualIp = false;
+  private androidScanning = false;
+  private androidDiscoveredRooms: DiscoveredLanRoom[] = [];
   private nativeHost: NativeHostController | null = null;
   private serverInfo: ServerInfoResponse = {
     mode: 'online',
@@ -582,6 +585,10 @@ class RushpointApp {
   }
 
   private getInviteUrl(roomCode: string): string {
+    const targetOrigin = this.network.getTargetOrigin();
+    if (targetOrigin) {
+      return `${targetOrigin}/?room=${roomCode}`;
+    }
     if (this.serverInfo.mode === 'lan') {
       const ip = this.serverInfo.selectedLanIp;
       const port = this.serverInfo.port || Number(window.location.port || 3000);
@@ -834,17 +841,129 @@ class RushpointApp {
     this.nativeHost?.exitApp();
   }
 
-  private async ensureAndroidHostStarted(): Promise<boolean> {
+  private async ensureNativeHost(): Promise<NativeHostController> {
     if (!this.nativeHost) {
       const mod = await import('./nativeHost.js');
       this.nativeHost = new mod.NativeHostController();
     }
-    this.serverInfo = await this.nativeHost.startHosting(3000);
+    return this.nativeHost;
+  }
+
+  private async ensureAndroidHostStarted(): Promise<boolean> {
+    const host = await this.ensureNativeHost();
+    this.serverInfo = await host.startHosting(3000);
     this.serverInfoLoaded = true;
     this.network.setTargetOrigin(null);
-    this.network.setLoopbackTransport(this.nativeHost.getLoopbackTransport());
+    this.network.setLoopbackTransport(host.getLoopbackTransport());
     this.renderModeBadge();
     return true;
+  }
+
+  private async scanNearbyLanRooms(): Promise<void> {
+    if (!this.isAndroidApp || this.androidScanning) return;
+    this.androidScanning = true;
+    const activeId = document.activeElement?.id ?? '';
+    if (this.screen === 'menu' && this.androidConnMode === 'join-local' && activeId !== 'input-room-code' && activeId !== 'input-nick') {
+      this.renderMenu();
+    } else {
+      const scanBtn = document.getElementById('btn-scan-lan') as HTMLButtonElement | null;
+      if (scanBtn) {
+        scanBtn.disabled = true;
+        scanBtn.textContent = 'Scanning...';
+      }
+    }
+    try {
+      const host = await this.ensureNativeHost();
+      this.androidDiscoveredRooms = await host.discoverRooms();
+    } catch {
+      this.androidDiscoveredRooms = [];
+    } finally {
+      this.androidScanning = false;
+      if (this.screen === 'menu' && this.androidConnMode === 'join-local') {
+        const curActiveId = document.activeElement?.id ?? '';
+        const listEl = document.querySelector('.lan-rooms-list');
+        if (listEl && (curActiveId === 'input-room-code' || curActiveId === 'input-nick')) {
+          // Preserve typing focus while updating nearby rooms in place
+          const scanBtn = document.getElementById('btn-scan-lan') as HTMLButtonElement | null;
+          if (scanBtn) {
+            scanBtn.disabled = false;
+            scanBtn.textContent = 'Scan';
+          }
+          listEl.innerHTML =
+            this.androidDiscoveredRooms.length > 0
+              ? this.androidDiscoveredRooms
+                  .map((r, i) => {
+                    const mapName = MAPS[r.mapId as MapId]?.name ?? r.mapId;
+                    const label = r.code ? `${escapeHtml(r.code)} · ${escapeHtml(r.hostName)}` : escapeHtml(r.hostName || 'LAN Server');
+                    const sub = r.code
+                      ? `${escapeHtml(mapName)} · ${r.mode === 'ffa' ? 'FFA' : 'TDM'} · ${r.players}/${r.maxPlayers}`
+                      : `${escapeHtml(r.ip)}:${r.port} · Enter code below`;
+                    return `<button class="lan-room-item" data-lan-idx="${i}" type="button"><span><strong>${label}</strong><small>${sub}</small></span><span class="lan-join-pill">${r.code ? 'JOIN' : 'USE'}</span></button>`;
+                  })
+                  .join('')
+              : `<div class="lan-rooms-empty">No rooms found yet. Same Wi-Fi or Hotspot required.</div>`;
+          this.bindLanRoomCards();
+        } else {
+          this.renderMenu();
+        }
+      }
+    }
+  }
+
+  private bindLanRoomCards(): void {
+    this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-lan-idx]').forEach((card) => {
+      card.addEventListener('click', async () => {
+        if (this.menuBusy) return;
+        const idx = Number(card.dataset.lanIdx);
+        const room = this.androidDiscoveredRooms[idx];
+        if (!room) return;
+        if (!room.code) {
+          this.androidHostAddr = room.origin;
+          this.androidShowManualIp = true;
+          this.renderMenu();
+          this.showToast(`Selected ${room.ip}:${room.port} — enter the 6-character room code.`, 'info', 3000);
+          return;
+        }
+        const nickInput = document.getElementById('input-nick') as HTMLInputElement | null;
+        const cleaned = sanitizeNickname(nickInput?.value ?? this.settings.nickname);
+        if (!cleaned) {
+          this.showToast('Please enter a nickname (1–16 characters).', 'error');
+          nickInput?.focus();
+          return;
+        }
+        this.settings.nickname = cleaned;
+        saveSettings(this.settings);
+        this.menuBusy = true;
+        card.disabled = true;
+        this.engine?.audio.unlock();
+        try {
+          await this.connectAndJoinLocal(room.origin, room.code, cleaned);
+        } catch (err) {
+          this.showToast((err as Error).message, 'error');
+        } finally {
+          this.menuBusy = false;
+          if (card.isConnected) card.disabled = false;
+        }
+      });
+    });
+  }
+
+  private async connectAndJoinLocal(origin: string, code: string, name: string): Promise<void> {
+    this.androidHostAddr = origin;
+    this.pendingJoinCode = code;
+    try { localStorage.setItem('rushpoint_last_lan_host', origin); } catch { /* noop */ }
+    await this.stopAndroidHostIfActive();
+    this.network.setLoopbackTransport(null);
+    this.network.setTargetOrigin(origin);
+    this.serverInfo = { ...this.serverInfo, mode: 'lan' };
+    await this.network.connect();
+    this.network.send({
+      v: PROTOCOL_VERSION,
+      t: 'join_room',
+      code,
+      name,
+      primary: this.settings.primary,
+    });
   }
 
   private async stopAndroidHostIfActive(): Promise<void> {
@@ -995,17 +1114,51 @@ class RushpointApp {
             `
                 : this.isAndroidApp && this.androidConnMode === 'join-local'
                 ? `
-              <div style="margin-top:10px;">
-                <label class="field-label" for="input-host-addr">Host Phone IP or Invite Link</label>
-                <input id="input-host-addr" class="text-input" type="text" placeholder="192.168.43.1:3000" value="${escapeAttr(this.androidHostAddr)}" />
+              <div class="lan-rooms-box">
+                <div class="lan-rooms-head">
+                  <span class="field-label" style="margin:0;">Nearby Rooms</span>
+                  <button class="chip" id="btn-scan-lan" type="button" ${this.androidScanning ? 'disabled' : ''}>${this.androidScanning ? 'Scanning...' : 'Scan'}</button>
+                </div>
+                <div class="lan-rooms-list">
+                  ${
+                    this.androidDiscoveredRooms.length > 0
+                      ? this.androidDiscoveredRooms
+                          .map((r, i) => {
+                            const mapName = MAPS[r.mapId as MapId]?.name ?? r.mapId;
+                            const label = r.code ? `${escapeHtml(r.code)} · ${escapeHtml(r.hostName)}` : escapeHtml(r.hostName || 'LAN Server');
+                            const sub = r.code
+                              ? `${escapeHtml(mapName)} · ${r.mode === 'ffa' ? 'FFA' : 'TDM'} · ${r.players}/${r.maxPlayers}`
+                              : `${escapeHtml(r.ip)}:${r.port} · Enter code below`;
+                            return `
+                              <button class="lan-room-item" data-lan-idx="${i}" type="button">
+                                <span>
+                                  <strong>${label}</strong>
+                                  <small>${sub}</small>
+                                </span>
+                                <span class="lan-join-pill">${r.code ? 'JOIN' : 'USE'}</span>
+                              </button>
+                            `;
+                          })
+                          .join('')
+                      : `<div class="lan-rooms-empty">${this.androidScanning ? 'Searching Wi-Fi & Hotspot...' : 'No rooms found yet. Same Wi-Fi or Hotspot required.'}</div>`
+                  }
+                </div>
               </div>
-              <div style="margin-top:8px;">
-                <label class="field-label" for="input-room-code">Room Code (6 characters)</label>
-                <input id="input-room-code" class="text-input room-code-input" type="text" maxlength="6" placeholder="AB3CD4" value="${escapeAttr(this.pendingJoinCode)}" />
+              <div style="margin-top:6px;">
+                <label class="field-label" for="input-room-code">Room Code Only (auto-finds host)</label>
+                <div class="lan-code-row">
+                  <input id="input-room-code" class="text-input room-code-input" type="text" maxlength="6" placeholder="AB3CD4" value="${escapeAttr(this.pendingJoinCode)}" />
+                  <button class="btn btn-primary" id="btn-do-join" type="button">Join</button>
+                </div>
               </div>
-              <div class="menu-actions">
-                <button class="btn btn-primary" id="btn-do-join" type="button" style="grid-column:1 / -1;">Join Local Room</button>
-              </div>
+              <button class="lan-manual-toggle" id="btn-toggle-manual-ip" type="button">${this.androidShowManualIp ? 'Hide manual IP' : 'Manual IP / Invite link'}</button>
+              ${
+                this.androidShowManualIp
+                  ? `<div style="margin-top:4px;">
+                      <input id="input-host-addr" class="text-input" type="text" placeholder="192.168.43.1:3000 or invite URL" value="${escapeAttr(this.androidHostAddr)}" />
+                    </div>`
+                  : ''
+              }
             `
                 : this.joinModeExpanded
                 ? `
@@ -1052,6 +1205,9 @@ class RushpointApp {
         this.serverInfo.mode = next === 'online' ? 'online' : 'lan';
         this.renderModeBadge();
         this.renderMenu();
+        if (next === 'join-local') {
+          void this.scanNearbyLanRooms();
+        }
       });
     });
 
@@ -1097,54 +1253,94 @@ class RushpointApp {
     };
 
     if (this.isAndroidApp && this.androidConnMode === 'join-local') {
-      const hostInput = document.getElementById('input-host-addr') as HTMLInputElement;
       const codeInput = document.getElementById('input-room-code') as HTMLInputElement;
-      hostInput.addEventListener('input', () => {
-        this.androidHostAddr = hostInput.value;
-      });
+      const hostInput = document.getElementById('input-host-addr') as HTMLInputElement | null;
       codeInput.addEventListener('input', () => {
         this.pendingJoinCode = codeInput.value.toUpperCase();
       });
+      hostInput?.addEventListener('input', () => {
+        this.androidHostAddr = hostInput.value;
+      });
+      document.getElementById('btn-scan-lan')?.addEventListener('click', () => {
+        void this.scanNearbyLanRooms();
+      });
+      document.getElementById('btn-toggle-manual-ip')?.addEventListener('click', () => {
+        this.androidShowManualIp = !this.androidShowManualIp;
+        this.renderMenu();
+      });
+
+      this.bindLanRoomCards();
+
       document.getElementById('btn-do-join')!.addEventListener('click', async (ev) => {
         if (this.menuBusy) return;
         const name = requireNick();
         if (!name) return;
-        const mod = await import('./nativeHost.js');
-        const parsed = mod.parseHostTargetInput(hostInput.value);
-        if (!parsed) {
-          this.showToast('Enter the host phone IP (e.g. 192.168.43.1:3000).', 'error');
-          hostInput.focus();
-          return;
-        }
-        const effectiveCode = parsed.roomCode ? normalizeRoomCode(parsed.roomCode) : normalizeRoomCode(codeInput.value);
-        if (!effectiveCode) {
-          this.showToast('Enter a valid 6-character room code (no 0, O, 1, or I).', 'error');
-          codeInput.focus();
-          return;
-        }
-        this.pendingJoinCode = effectiveCode;
-        codeInput.value = effectiveCode;
-        this.androidHostAddr = parsed.origin;
-        try { localStorage.setItem('rushpoint_last_lan_host', parsed.origin); } catch { /* noop */ }
         const btn = ev.currentTarget as HTMLButtonElement;
         const origText = btn.textContent;
         this.menuBusy = true;
         btn.disabled = true;
-        btn.textContent = 'Connecting...';
         this.engine?.audio.unlock();
         try {
-          await this.stopAndroidHostIfActive();
-          this.network.setLoopbackTransport(null);
-          this.network.setTargetOrigin(parsed.origin);
-          this.serverInfo = { ...this.serverInfo, mode: 'lan' };
-          await this.network.connect();
-          this.network.send({
-            v: PROTOCOL_VERSION,
-            t: 'join_room',
-            code: effectiveCode,
-            name,
-            primary: this.settings.primary,
-          });
+          const mod = await import('./nativeHost.js');
+          // 1) If user explicitly opened Manual IP / pasted an invite URL, honor it first
+          const manualRaw = this.androidShowManualIp && hostInput ? hostInput.value.trim() : '';
+          if (manualRaw) {
+            const parsed = mod.parseHostTargetInput(manualRaw);
+            if (!parsed) {
+              this.showToast('Enter a valid host IP (e.g. 192.168.43.1:3000) or invite URL.', 'error');
+              hostInput?.focus();
+              return;
+            }
+            const code = parsed.roomCode ? normalizeRoomCode(parsed.roomCode) : normalizeRoomCode(codeInput.value);
+            if (!code) {
+              this.showToast('Enter a valid 6-character room code (no 0, O, 1, or I).', 'error');
+              codeInput.focus();
+              return;
+            }
+            codeInput.value = code;
+            btn.textContent = 'Joining...';
+            await this.connectAndJoinLocal(parsed.origin, code, name);
+            return;
+          }
+
+          // 2) Room-code-only automatic discovery on same Wi-Fi or Hotspot
+          const code = normalizeRoomCode(codeInput.value);
+          if (!code) {
+            this.showToast('Enter a valid 6-character room code (or tap a Nearby Room above).', 'error');
+            codeInput.focus();
+            return;
+          }
+
+          let match = this.androidDiscoveredRooms.find((r) => r.code.toUpperCase() === code);
+          if (!match) {
+            btn.textContent = 'Finding...';
+            const host = await this.ensureNativeHost();
+            this.androidDiscoveredRooms = await host.discoverRooms(code);
+            match = this.androidDiscoveredRooms.find((r) => r.code.toUpperCase() === code);
+          }
+
+          // Fall back to a discovered LAN Node server (which doesn't broadcast room codes)
+          if (!match) {
+            const genericLan = this.androidDiscoveredRooms.find((r) => !r.code);
+            if (genericLan) {
+              btn.textContent = 'Joining...';
+              await this.connectAndJoinLocal(genericLan.origin, code, name);
+              return;
+            }
+          }
+
+          if (!match) {
+            this.showToast(
+              `Could not find room ${code} on this Wi-Fi/Hotspot. Confirm both phones share the same network (not Guest Wi-Fi), or use Manual IP.`,
+              'error',
+              6000
+            );
+            this.renderMenu();
+            return;
+          }
+
+          btn.textContent = 'Joining...';
+          await this.connectAndJoinLocal(match.origin, code, name);
         } catch (err) {
           this.showToast((err as Error).message, 'error');
         } finally {

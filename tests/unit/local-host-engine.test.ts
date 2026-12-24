@@ -13,12 +13,20 @@ test('LocalHostEngine runs loopback host + remote player join, batching, SERVER_
   const remoteBatches: Array<Array<{ id: number; data: string }>> = [];
   const remoteClosed: number[] = [];
   const metaCounts: number[] = [];
+  const metaRooms: Array<{ code: string; players: number; maxPlayers: number } | null> = [];
 
   const engine = new LocalHostEngine(
     {
       sendBatch: (items) => remoteBatches.push(items),
       closeClient: (id) => remoteClosed.push(id),
-      onMeta: (activeRooms) => metaCounts.push(activeRooms),
+      onMeta: (activeRooms, activeRoom) => {
+        metaCounts.push(activeRooms);
+        metaRooms.push(
+          activeRoom
+            ? { code: activeRoom.code, players: activeRoom.players, maxPlayers: activeRoom.maxPlayers }
+            : null
+        );
+      },
     },
     1
   );
@@ -47,6 +55,9 @@ test('LocalHostEngine runs loopback host + remote player join, batching, SERVER_
     assert.equal(metaCounts.at(-1), 1);
 
     const code = joined.room.code;
+    assert.equal(metaRooms.at(-1)?.code, code);
+    assert.equal(metaRooms.at(-1)?.players, 1);
+    assert.equal(metaRooms.at(-1)?.maxPlayers, 2);
 
     // Second client trying to create a room while maxRooms=1 gets SERVER_BUSY
     engine.handleRemoteMessage(

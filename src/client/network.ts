@@ -39,6 +39,10 @@ export class NetworkClient {
     this.targetOrigin = origin ? origin.replace(/\/+$/, '') : null;
   }
 
+  getTargetOrigin(): string | null {
+    return this.targetOrigin;
+  }
+
   /** Connect directly to an in-memory LocalHostEngine on the Android host phone (0 ms latency). */
   setLoopbackTransport(transport: LoopbackTransport | null): void {
     this.loopback = transport;

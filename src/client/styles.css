@@ -357,6 +357,105 @@ input[type='text'] {
   min-height: 32px;
 }
 
+.lan-rooms-box {
+  margin-top: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid var(--navy-line);
+  background: rgba(7, 19, 31, 0.58);
+}
+
+.lan-rooms-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.lan-rooms-head .chip {
+  min-height: 24px;
+  font-size: 10px;
+  padding: 2px 8px;
+}
+
+.lan-rooms-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 92px;
+  overflow-y: auto;
+}
+
+.lan-room-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(34, 184, 207, 0.32);
+  background: rgba(14, 34, 56, 0.85);
+  color: var(--ivory);
+  text-align: left;
+  cursor: pointer;
+}
+
+.lan-room-item strong {
+  display: block;
+  font-family: var(--font-display);
+  font-size: 14px;
+  letter-spacing: 0.06em;
+  line-height: 1.1;
+}
+
+.lan-room-item small {
+  display: block;
+  font-size: 10px;
+  color: var(--ivory-muted);
+}
+
+.lan-join-pill {
+  padding: 3px 9px;
+  border-radius: 4px;
+  background: var(--orange);
+  color: var(--navy-deep);
+  font-family: var(--font-display);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+}
+
+.lan-rooms-empty {
+  font-size: 11px;
+  color: var(--ivory-muted);
+  text-align: center;
+  padding: 6px 4px;
+}
+
+.lan-code-row {
+  display: grid;
+  grid-template-columns: 1fr 86px;
+  gap: 6px;
+}
+
+.lan-code-row .btn {
+  min-height: 44px;
+  padding: 0 10px;
+}
+
+.lan-manual-toggle {
+  margin-top: 5px;
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--cyan);
+  font-size: 11px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .mode-strip {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1616,6 +1715,11 @@ body.touch-active .hud-killfeed { top: calc(64px + var(--safe-top)); }
   .chip { min-height: 30px; font-size: 12px; padding: 2px 6px; }
   .menu-actions { margin-top: 8px; gap: 6px; }
   .menu-actions .btn { min-height: 36px; font-size: 14px; padding: 0 12px; }
+  .lan-rooms-box { margin-top: 5px; padding: 5px 6px; }
+  .lan-rooms-list { max-height: 54px; }
+  .lan-room-item { padding: 4px 6px; }
+  .lan-code-row .btn { min-height: 34px; font-size: 13px; }
+  .lan-manual-toggle { margin-top: 3px; font-size: 10px; }
   .menu-preview-list { gap: 6px; margin-top: 6px; }
   .menu-layout > div:last-child { padding-top: 52px; }
   .menu-preview-list .map-card img { height: 70px; }

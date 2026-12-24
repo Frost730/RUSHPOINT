@@ -2,6 +2,7 @@ package com.rushpoint.game;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.net.DhcpInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.PowerManager;
@@ -26,12 +27,17 @@ import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.HttpURLConnection;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.InterfaceAddress;
 import java.net.NetworkInterface;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.URL;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -41,25 +47,28 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Embedded HTTP static + RFC 6455 WebSocket host server for RUSHPOINT Android local multiplayer.
- *
- * Serves the exact bundled web client (assets/public/) over http://<phone-ip>:<port> so friends
- * with OR without the APK can scan the lobby QR code and join over Wi-Fi or a mobile hotspot,
- * while relaying WebSocket frames to the host phone's in-app JS RoomManager engine.
+ * Embedded HTTP static + RFC 6455 WebSocket host server + zero-IP LAN room discovery
+ * for RUSHPOINT Android local multiplayer.
  */
 @CapacitorPlugin(name = "RushpointHost")
 public class RushpointHostPlugin extends Plugin {
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    private static final int DISCOVERY_UDP_PORT = 3001;
+    private static final int DEFAULT_HTTP_PORT = 3000;
+    private static final String DISCOVERY_PROBE = "RUSHPOINT_DISCOVER";
     private static final int MAX_WS_CLIENTS = 12;
     private static final int MAX_WS_PAYLOAD_BYTES = 8192;
     private static final int MAX_HTTP_HEADER_BYTES = 16384;
@@ -69,24 +78,31 @@ public class RushpointHostPlugin extends Plugin {
     private final AtomicInteger nextClientId = new AtomicInteger(1);
     private final AtomicBoolean running = new AtomicBoolean(false);
     private volatile int activeRooms = 0;
+    private volatile String activeRoomJson = null;
     private volatile int boundPort = 0;
     private volatile String selectedLanIp = null;
 
     private ServerSocket serverSocket = null;
+    private DatagramSocket discoverySocket = null;
     private Thread acceptThread = null;
+    private Thread discoveryListenThread = null;
+    private Thread discoveryBeaconThread = null;
     private ExecutorService clientPool = null;
     private WifiManager.WifiLock wifiLock = null;
+    private WifiManager.MulticastLock hostMulticastLock = null;
     private PowerManager.WakeLock wakeLock = null;
 
     private static final class LanEntry {
         final String name;
         final String address;
+        final String broadcast;
         final int score;
         final boolean preferred;
 
-        LanEntry(String name, String address, int score, boolean preferred) {
+        LanEntry(String name, String address, String broadcast, int score, boolean preferred) {
             this.name = name;
             this.address = address;
+            this.broadcast = broadcast;
             this.score = score;
             this.preferred = preferred;
         }
@@ -106,8 +122,7 @@ public class RushpointHostPlugin extends Plugin {
         }
 
         void sendText(String text) throws IOException {
-            byte[] payload = text.getBytes(StandardCharsets.UTF_8);
-            sendFrame(0x1, payload);
+            sendFrame(0x1, text.getBytes(StandardCharsets.UTF_8));
         }
 
         void sendPong(byte[] payload) throws IOException {
@@ -124,7 +139,6 @@ public class RushpointHostPlugin extends Plugin {
                 System.arraycopy(reasonBytes, 0, payload, 2, reasonBytes.length);
                 sendFrameRaw(0x8, payload);
             } catch (IOException ignored) {
-                // Socket may already be broken
             } finally {
                 try { socket.close(); } catch (IOException ignored) {}
             }
@@ -152,9 +166,7 @@ public class RushpointHostPlugin extends Plugin {
                         out.write((int) ((l >> shift) & 0xFF));
                     }
                 }
-                if (len > 0) {
-                    out.write(payload);
-                }
+                if (len > 0) out.write(payload);
                 out.flush();
             }
         }
@@ -191,9 +203,7 @@ public class RushpointHostPlugin extends Plugin {
             return;
         }
         selectedLanIp = addr;
-        JSObject ret = new JSObject();
-        ret.put("selectedIp", selectedLanIp);
-        call.resolve(ret);
+        call.resolve(new JSObject().put("selectedIp", selectedLanIp));
     }
 
     @PluginMethod
@@ -202,15 +212,244 @@ public class RushpointHostPlugin extends Plugin {
         if (rooms != null && rooms >= 0) {
             activeRooms = rooms;
         }
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        call.resolve(ret);
+        JSObject roomMeta = call.getObject("activeRoom", null);
+        activeRoomJson = roomMeta != null ? roomMeta.toString() : null;
+        if (activeRooms == 0) {
+            activeRoomJson = null;
+        }
+        // Trigger immediate beacon broadcast whenever a room is created or updated
+        if (running.get() && activeRooms > 0) {
+            final DatagramSocket ds = discoverySocket;
+            if (ds != null && !ds.isClosed() && clientPool != null && !clientPool.isShutdown()) {
+                clientPool.execute(() -> sendDiscoveryBeacon(ds, null));
+            }
+        }
+        call.resolve(new JSObject().put("ok", true));
+    }
+
+    @PluginMethod
+    public void discoverRooms(PluginCall call) {
+        final String targetCode = call.getString("code", "").trim().toUpperCase(Locale.ROOT);
+        final int scanPort = call.getInt("port", DEFAULT_HTTP_PORT);
+        ExecutorService exec = Executors.newSingleThreadExecutor();
+        exec.execute(() -> {
+            WifiManager.MulticastLock mLock = acquireMulticastLock("rushpoint:discover");
+            try {
+                List<LanEntry> localIfs = discoverLanInterfaces();
+                Set<String> selfIps = new HashSet<>();
+                for (LanEntry e : localIfs) selfIps.add(e.address);
+                ConcurrentHashMap<String, JSONObject> found = new ConcurrentHashMap<>();
+
+                // Layer 1: UDP broadcast probe on port 3001 (instant on same Wi-Fi & Hotspot)
+                probeUdpBeacons(localIfs, selfIps, found);
+
+                // Layer 2: Direct hotspot/router gateway probe (works even when UDP broadcast is dropped)
+                String gw = getWifiGatewayIp();
+                if (gw != null && !selfIps.contains(gw) && !gw.equals("0.0.0.0")) {
+                    probeHttpHost(gw, scanPort, found, 350);
+                }
+
+                // Layer 3: Fast parallel /24 HTTP subnet fallback if no match yet
+                boolean matchedTarget = !targetCode.isEmpty() && containsRoomCode(found, targetCode);
+                if (!matchedTarget && (found.isEmpty() || !targetCode.isEmpty())) {
+                    scanLocalSubnets(localIfs, selfIps, scanPort, targetCode, found);
+                }
+
+                JSArray roomsArr = new JSArray();
+                List<JSONObject> sorted = new ArrayList<>(found.values());
+                Collections.sort(sorted, Comparator.comparing(o -> o.optString("origin", "")));
+                for (JSONObject obj : sorted) {
+                    roomsArr.put(obj);
+                }
+
+                JSObject res = new JSObject();
+                res.put("rooms", roomsArr);
+                res.put("gatewayIp", gw != null ? gw : JSONObject.NULL);
+                call.resolve(res);
+            } catch (Exception e) {
+                call.resolve(new JSObject().put("rooms", new JSArray()));
+            } finally {
+                releaseMulticastLock(mLock);
+                exec.shutdown();
+            }
+        });
+    }
+
+    private boolean containsRoomCode(Map<String, JSONObject> found, String targetCode) {
+        for (JSONObject o : found.values()) {
+            if (targetCode.equalsIgnoreCase(o.optString("code", ""))) return true;
+        }
+        return false;
+    }
+
+    private void probeUdpBeacons(List<LanEntry> localIfs, Set<String> selfIps, ConcurrentHashMap<String, JSONObject> found) {
+        DatagramSocket sock = null;
+        try {
+            sock = new DatagramSocket(null);
+            sock.setReuseAddress(true);
+            sock.setBroadcast(true);
+            sock.bind(new InetSocketAddress(0));
+            sock.setSoTimeout(320);
+
+            byte[] probeBytes = DISCOVERY_PROBE.getBytes(StandardCharsets.UTF_8);
+            Set<String> targets = new HashSet<>();
+            targets.add("255.255.255.255");
+            for (LanEntry e : localIfs) {
+                if (e.broadcast != null && !e.broadcast.isEmpty()) {
+                    targets.add(e.broadcast);
+                } else {
+                    String prefix = ipv4Prefix24(e.address);
+                    if (prefix != null) targets.add(prefix + ".255");
+                }
+            }
+            for (int round = 0; round < 2; round++) {
+                for (String t : targets) {
+                    try {
+                        InetAddress addr = InetAddress.getByName(t);
+                        sock.send(new DatagramPacket(probeBytes, probeBytes.length, addr, DISCOVERY_UDP_PORT));
+                    } catch (IOException ignored) {}
+                }
+                long deadline = System.currentTimeMillis() + 360;
+                byte[] buf = new byte[2048];
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                        sock.receive(pkt);
+                        String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : "";
+                        if (senderIp == null || senderIp.isEmpty() || selfIps.contains(senderIp)) continue;
+                        String text = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
+                        if (!text.startsWith("{")) continue;
+                        JSONObject j = new JSONObject(text);
+                        if (!"rushpoint".equals(j.optString("app"))) continue;
+                        int port = j.optInt("port", DEFAULT_HTTP_PORT);
+                        String origin = "http://" + senderIp + ":" + port;
+                        JSONObject entry = new JSONObject();
+                        entry.put("origin", origin);
+                        entry.put("ip", senderIp);
+                        entry.put("port", port);
+                        entry.put("code", j.optString("code", ""));
+                        entry.put("hostName", j.optString("hostName", "Host"));
+                        entry.put("mapId", j.optString("mapId", "net-yard"));
+                        entry.put("mode", j.optString("mode", "tdm"));
+                        entry.put("players", j.optInt("players", 1));
+                        entry.put("maxPlayers", j.optInt("maxPlayers", 2));
+                        entry.put("phase", j.optString("phase", "lobby"));
+                        entry.put("hostType", j.optString("hostType", "android"));
+                        found.put(origin, entry);
+                    } catch (IOException ignored) {
+                        break;
+                    } catch (Exception ignored) {}
+                }
+                if (!found.isEmpty()) break;
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (sock != null) sock.close();
+        }
+    }
+
+    private void scanLocalSubnets(List<LanEntry> localIfs, Set<String> selfIps, int port, String targetCode, ConcurrentHashMap<String, JSONObject> found) {
+        Set<String> prefixes = new HashSet<>();
+        for (LanEntry e : localIfs) {
+            String p = ipv4Prefix24(e.address);
+            if (p != null) prefixes.add(p);
+        }
+        if (prefixes.isEmpty()) return;
+
+        ExecutorService pool = Executors.newFixedThreadPool(32);
+        AtomicBoolean stopEarly = new AtomicBoolean(false);
+        for (String prefix : prefixes) {
+            for (int last = 1; last <= 254; last++) {
+                final String ip = prefix + "." + last;
+                if (selfIps.contains(ip)) continue;
+                pool.execute(() -> {
+                    if (stopEarly.get()) return;
+                    JSONObject item = probeHttpHost(ip, port, found, 220);
+                    if (item != null && !targetCode.isEmpty() && targetCode.equalsIgnoreCase(item.optString("code", ""))) {
+                        stopEarly.set(true);
+                    }
+                });
+            }
+        }
+        pool.shutdown();
+        try {
+            pool.awaitTermination(3200, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {}
+        pool.shutdownNow();
+    }
+
+    private JSONObject probeHttpHost(String ip, int port, ConcurrentHashMap<String, JSONObject> found, int connectTimeoutMs) {
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL("http://" + ip + ":" + port + "/api/server-info");
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(connectTimeoutMs);
+            conn.setReadTimeout(350);
+            conn.setUseCaches(false);
+            if (conn.getResponseCode() != 200) return null;
+            try (InputStream is = conn.getInputStream(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
+                byte[] buf = new byte[1024];
+                int n;
+                while ((n = is.read(buf)) >= 0) {
+                    baos.write(buf, 0, n);
+                    if (baos.size() > 8192) break;
+                }
+                JSONObject j = new JSONObject(baos.toString(StandardCharsets.UTF_8.name()));
+                if (!"lan".equals(j.optString("mode")) || j.optInt("version", 0) != 1) return null;
+                String origin = "http://" + ip + ":" + port;
+                JSONObject entry = new JSONObject();
+                entry.put("origin", origin);
+                entry.put("ip", ip);
+                entry.put("port", port);
+                JSONObject ar = j.optJSONObject("activeRoom");
+                if (ar != null) {
+                    entry.put("code", ar.optString("code", ""));
+                    entry.put("hostName", ar.optString("hostName", "Host"));
+                    entry.put("mapId", ar.optString("mapId", "net-yard"));
+                    entry.put("mode", ar.optString("mode", "tdm"));
+                    entry.put("players", ar.optInt("players", 1));
+                    entry.put("maxPlayers", ar.optInt("maxPlayers", 2));
+                    entry.put("phase", ar.optString("phase", "lobby"));
+                    entry.put("hostType", "android");
+                } else {
+                    entry.put("code", "");
+                    entry.put("hostName", "LAN Server");
+                    entry.put("mapId", "net-yard");
+                    entry.put("mode", "tdm");
+                    entry.put("players", j.optInt("activeRooms", 0));
+                    entry.put("maxPlayers", 8);
+                    entry.put("phase", "lobby");
+                    entry.put("hostType", "lan-server");
+                }
+                found.put(origin, entry);
+                return entry;
+            }
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private String getWifiGatewayIp() {
+        try {
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm == null) return null;
+            DhcpInfo info = wm.getDhcpInfo();
+            if (info == null || info.gateway == 0) return null;
+            int g = info.gateway;
+            return (g & 0xFF) + "." + ((g >> 8) & 0xFF) + "." + ((g >> 16) & 0xFF) + "." + ((g >> 24) & 0xFF);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     @PluginMethod
     public void startServer(PluginCall call) {
-        int requestedPort = call.getInt("port", 3000);
-        if (requestedPort < 0 || requestedPort > 65535) requestedPort = 3000;
+        int requestedPort = call.getInt("port", DEFAULT_HTTP_PORT);
+        if (requestedPort < 0 || requestedPort > 65535) requestedPort = DEFAULT_HTTP_PORT;
 
         synchronized (lifecycleLock) {
             if (running.get() && serverSocket != null && !serverSocket.isClosed()) {
@@ -258,6 +497,8 @@ public class RushpointHostPlugin extends Plugin {
             acceptThread = new Thread(() -> acceptLoop(srv), "rushpoint-host-accept");
             acceptThread.setDaemon(true);
             acceptThread.start();
+
+            startDiscoveryResponder();
         }
 
         List<LanEntry> list = discoverLanInterfaces();
@@ -267,6 +508,92 @@ public class RushpointHostPlugin extends Plugin {
         ret.put("selectedIp", picked != null ? picked : JSONObject.NULL);
         ret.put("interfaces", toJsArray(list));
         call.resolve(ret);
+    }
+
+    private void startDiscoveryResponder() {
+        try {
+            DatagramSocket ds = new DatagramSocket(null);
+            ds.setReuseAddress(true);
+            ds.setBroadcast(true);
+            ds.bind(new InetSocketAddress("0.0.0.0", DISCOVERY_UDP_PORT));
+            discoverySocket = ds;
+
+            discoveryListenThread = new Thread(() -> {
+                byte[] buf = new byte[512];
+                while (running.get() && !ds.isClosed()) {
+                    try {
+                        DatagramPacket pkt = new DatagramPacket(buf, buf.length);
+                        ds.receive(pkt);
+                        String msg = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8).trim();
+                        if (msg.startsWith(DISCOVERY_PROBE) && activeRooms > 0) {
+                            sendDiscoveryBeacon(ds, pkt.getSocketAddress());
+                        }
+                    } catch (IOException e) {
+                        if (!running.get() || ds.isClosed()) break;
+                    }
+                }
+            }, "rushpoint-udp-listen");
+            discoveryListenThread.setDaemon(true);
+            discoveryListenThread.start();
+
+            discoveryBeaconThread = new Thread(() -> {
+                while (running.get() && !ds.isClosed()) {
+                    if (activeRooms > 0) {
+                        sendDiscoveryBeacon(ds, null);
+                    }
+                    try {
+                        Thread.sleep(1500);
+                    } catch (InterruptedException e) {
+                        break;
+                    }
+                }
+            }, "rushpoint-udp-beacon");
+            discoveryBeaconThread.setDaemon(true);
+            discoveryBeaconThread.start();
+        } catch (Exception ignored) {
+            // Non-fatal: HTTP gateway + /24 subnet scan still works even if UDP 3001 is unavailable
+        }
+    }
+
+    private void sendDiscoveryBeacon(DatagramSocket ds, java.net.SocketAddress directTarget) {
+        String roomStr = activeRoomJson;
+        if (roomStr == null || activeRooms <= 0 || ds == null || ds.isClosed()) return;
+        try {
+            JSONObject r = new JSONObject(roomStr);
+            JSONObject beacon = new JSONObject();
+            beacon.put("app", "rushpoint");
+            beacon.put("v", 1);
+            beacon.put("port", boundPort);
+            beacon.put("hostType", "android");
+            beacon.put("code", r.optString("code", ""));
+            beacon.put("hostName", r.optString("hostName", "Host"));
+            beacon.put("mapId", r.optString("mapId", "net-yard"));
+            beacon.put("mode", r.optString("mode", "tdm"));
+            beacon.put("players", r.optInt("players", 1));
+            beacon.put("maxPlayers", r.optInt("maxPlayers", 2));
+            beacon.put("phase", r.optString("phase", "lobby"));
+            byte[] payload = beacon.toString().getBytes(StandardCharsets.UTF_8);
+
+            if (directTarget != null) {
+                ds.send(new DatagramPacket(payload, payload.length, directTarget));
+                return;
+            }
+            Set<String> targets = new HashSet<>();
+            targets.add("255.255.255.255");
+            for (LanEntry e : discoverLanInterfaces()) {
+                if (e.broadcast != null && !e.broadcast.isEmpty()) {
+                    targets.add(e.broadcast);
+                } else {
+                    String prefix = ipv4Prefix24(e.address);
+                    if (prefix != null) targets.add(prefix + ".255");
+                }
+            }
+            for (String t : targets) {
+                try {
+                    ds.send(new DatagramPacket(payload, payload.length, InetAddress.getByName(t), DISCOVERY_UDP_PORT));
+                } catch (IOException ignored) {}
+            }
+        } catch (Exception ignored) {}
     }
 
     private ServerSocket createServerSocket(int port) throws IOException {
@@ -279,9 +606,7 @@ public class RushpointHostPlugin extends Plugin {
     @PluginMethod
     public void stopServer(PluginCall call) {
         stopInternal();
-        JSObject ret = new JSObject();
-        ret.put("stopped", true);
-        call.resolve(ret);
+        call.resolve(new JSObject().put("stopped", true));
     }
 
     @PluginMethod
@@ -323,9 +648,7 @@ public class RushpointHostPlugin extends Plugin {
                             removeAndNotifyClose(client);
                         }
                     }
-                } catch (Exception ignored) {
-                    // Ignore malformed item
-                }
+                } catch (Exception ignored) {}
             }
         }
         call.resolve(new JSObject().put("ok", true));
@@ -338,9 +661,7 @@ public class RushpointHostPlugin extends Plugin {
         String reason = call.getString("reason", "");
         if (id != null) {
             WsClient client = clients.remove(id);
-            if (client != null) {
-                client.sendClose(code, reason);
-            }
+            if (client != null) client.sendClose(code, reason);
         }
         call.resolve(new JSObject().put("ok", true));
     }
@@ -350,11 +671,8 @@ public class RushpointHostPlugin extends Plugin {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
         if (getActivity() != null) {
             getActivity().runOnUiThread(() -> {
-                if (enabled) {
-                    getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                } else {
-                    getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                }
+                if (enabled) getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                else getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
             });
         }
         call.resolve(new JSObject().put("ok", true));
@@ -362,8 +680,7 @@ public class RushpointHostPlugin extends Plugin {
 
     @PluginMethod
     public void vibrate(PluginCall call) {
-        int ms = call.getInt("ms", 18);
-        ms = Math.max(5, Math.min(120, ms));
+        int ms = Math.max(5, Math.min(120, call.getInt("ms", 18)));
         try {
             Vibrator v = (Vibrator) getContext().getSystemService(Context.VIBRATOR_SERVICE);
             if (v != null && v.hasVibrator()) {
@@ -390,6 +707,15 @@ public class RushpointHostPlugin extends Plugin {
     private void stopInternal() {
         synchronized (lifecycleLock) {
             running.set(false);
+            if (discoveryBeaconThread != null) {
+                discoveryBeaconThread.interrupt();
+                discoveryBeaconThread = null;
+            }
+            if (discoverySocket != null) {
+                discoverySocket.close();
+                discoverySocket = null;
+            }
+            discoveryListenThread = null;
             if (serverSocket != null) {
                 try { serverSocket.close(); } catch (IOException ignored) {}
                 serverSocket = null;
@@ -405,8 +731,28 @@ public class RushpointHostPlugin extends Plugin {
             acceptThread = null;
             boundPort = 0;
             activeRooms = 0;
+            activeRoomJson = null;
             releaseLocks();
         }
+    }
+
+    private WifiManager.MulticastLock acquireMulticastLock(String tag) {
+        try {
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                WifiManager.MulticastLock ml = wm.createMulticastLock(tag);
+                ml.setReferenceCounted(false);
+                ml.acquire();
+                return ml;
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private void releaseMulticastLock(WifiManager.MulticastLock ml) {
+        try {
+            if (ml != null && ml.isHeld()) ml.release();
+        } catch (Exception ignored) {}
     }
 
     private void acquireLocks() {
@@ -421,25 +767,24 @@ public class RushpointHostPlugin extends Plugin {
                 wifiLock.setReferenceCounted(false);
                 wifiLock.acquire();
             }
+            if (hostMulticastLock == null) {
+                hostMulticastLock = acquireMulticastLock("rushpoint:lan-host-udp");
+            }
             PowerManager pm = (PowerManager) ctx.getSystemService(Context.POWER_SERVICE);
             if (pm != null && wakeLock == null) {
                 wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "rushpoint:lan-host-cpu");
                 wakeLock.setReferenceCounted(false);
                 wakeLock.acquire(4 * 60 * 60 * 1000L);
             }
-        } catch (Exception ignored) {
-            // Non-fatal if OS restricts lock acquisition
-        }
+        } catch (Exception ignored) {}
     }
 
     private void releaseLocks() {
-        try {
-            if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
-        } catch (Exception ignored) {}
+        try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) {}
         wifiLock = null;
-        try {
-            if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
-        } catch (Exception ignored) {}
+        releaseMulticastLock(hostMulticastLock);
+        hostMulticastLock = null;
+        try { if (wakeLock != null && wakeLock.isHeld()) wakeLock.release(); } catch (Exception ignored) {}
         wakeLock = null;
     }
 
@@ -545,6 +890,10 @@ public class RushpointHostPlugin extends Plugin {
                 json.put("maxRooms", 1);
                 json.put("activeRooms", activeRooms);
                 json.put("version", 1);
+                String arStr = activeRoomJson;
+                if (arStr != null && activeRooms > 0) {
+                    try { json.put("activeRoom", new JSONObject(arStr)); } catch (Exception ignored) {}
+                }
                 json.put("otherHostHint", "Hosted on an Android phone over local Wi-Fi or hotspot. Scan the lobby QR code from any phone or laptop on the same network.");
                 writeSimpleHttp(out, 200, "OK", "application/json; charset=utf-8", json.toString().getBytes(StandardCharsets.UTF_8), headOnly, "no-store", true);
                 socket.close();
@@ -583,7 +932,6 @@ public class RushpointHostPlugin extends Plugin {
         out.write(response.getBytes(StandardCharsets.ISO_8859_1));
         out.flush();
 
-        // Clear header read timeout for persistent real-time gameplay socket
         socket.setSoTimeout(0);
 
         int id = nextClientId.getAndIncrement();
@@ -613,9 +961,7 @@ public class RushpointHostPlugin extends Plugin {
                     payloadLen = ((long) readUnsignedByte(in) << 8) | readUnsignedByte(in);
                 } else if (payloadLen == 127) {
                     payloadLen = 0;
-                    for (int i = 0; i < 8; i++) {
-                        payloadLen = (payloadLen << 8) | readUnsignedByte(in);
-                    }
+                    for (int i = 0; i < 8; i++) payloadLen = (payloadLen << 8) | readUnsignedByte(in);
                 }
 
                 if (!masked || payloadLen < 0 || payloadLen > MAX_WS_PAYLOAD_BYTES) {
@@ -628,9 +974,7 @@ public class RushpointHostPlugin extends Plugin {
                 byte[] data = new byte[(int) payloadLen];
                 if (payloadLen > 0) {
                     readFully(in, data, (int) payloadLen);
-                    for (int i = 0; i < data.length; i++) {
-                        data[i] ^= mask[i & 3];
-                    }
+                    for (int i = 0; i < data.length; i++) data[i] ^= mask[i & 3];
                 }
 
                 if (opcode == 0x8) {
@@ -639,16 +983,12 @@ public class RushpointHostPlugin extends Plugin {
                 } else if (opcode == 0x9) {
                     client.sendPong(data);
                 } else if (opcode == 0xA) {
-                    // Pong received
+                    // Pong
                 } else if (opcode == 0x1 || opcode == 0x0) {
                     if (opcode == 0x1) {
                         if (fin) {
                             fragBuf = null;
-                            String text = new String(data, StandardCharsets.UTF_8);
-                            JSObject ev = new JSObject();
-                            ev.put("id", id);
-                            ev.put("data", text);
-                            notifyListeners("wsMessage", ev);
+                            notifyListeners("wsMessage", new JSObject().put("id", id).put("data", new String(data, StandardCharsets.UTF_8)));
                         } else {
                             fragOpcode = 0x1;
                             fragBuf = new ByteArrayOutputStream(data.length);
@@ -663,10 +1003,7 @@ public class RushpointHostPlugin extends Plugin {
                         if (fin) {
                             String text = new String(fragBuf.toByteArray(), StandardCharsets.UTF_8);
                             fragBuf = null;
-                            JSObject ev = new JSObject();
-                            ev.put("id", id);
-                            ev.put("data", text);
-                            notifyListeners("wsMessage", ev);
+                            notifyListeners("wsMessage", new JSObject().put("id", id).put("data", text));
                         }
                     }
                 } else if (opcode == 0x2) {
@@ -675,7 +1012,6 @@ public class RushpointHostPlugin extends Plugin {
                 }
             }
         } catch (IOException ignored) {
-            // Normal disconnect or network loss
         } finally {
             removeAndNotifyClose(client);
         }
@@ -684,11 +1020,7 @@ public class RushpointHostPlugin extends Plugin {
     private void removeAndNotifyClose(WsClient client) {
         boolean removed = clients.remove(client.id, client);
         client.forceClose();
-        if (removed) {
-            JSObject closeEvent = new JSObject();
-            closeEvent.put("id", client.id);
-            notifyListeners("wsClose", closeEvent);
-        }
+        if (removed) notifyListeners("wsClose", new JSObject().put("id", client.id));
     }
 
     private void serveAsset(OutputStream out, String rawPath, boolean headOnly) throws IOException {
@@ -703,17 +1035,13 @@ public class RushpointHostPlugin extends Plugin {
             writeSimpleHttp(out, 403, "Forbidden", "text/plain", "Forbidden".getBytes(StandardCharsets.UTF_8), headOnly);
             return;
         }
-
         String rel = decoded.startsWith("/") ? decoded.substring(1) : decoded;
         if (rel.isEmpty()) rel = "index.html";
 
         AssetManager am = getContext().getAssets();
-        String assetPath = "public/" + rel;
-        byte[] bytes = tryReadAsset(am, assetPath);
+        byte[] bytes = tryReadAsset(am, "public/" + rel);
         boolean isSpaFallback = false;
-
         if (bytes == null) {
-            // SPA fallback only for non-file routes (no extension) so missing assets return 404
             String lastSeg = rel.contains("/") ? rel.substring(rel.lastIndexOf('/') + 1) : rel;
             if (!lastSeg.contains(".")) {
                 bytes = tryReadAsset(am, "public/index.html");
@@ -721,13 +1049,10 @@ public class RushpointHostPlugin extends Plugin {
                 isSpaFallback = true;
             }
         }
-
         if (bytes == null) {
             writeSimpleHttp(out, 404, "Not Found", "text/plain", "Not Found".getBytes(StandardCharsets.UTF_8), headOnly);
             return;
         }
-
-        String mime = guessMime(rel);
         String cache = isSpaFallback || rel.equals("index.html")
             ? "no-cache"
             : rel.startsWith("assets/")
@@ -735,16 +1060,14 @@ public class RushpointHostPlugin extends Plugin {
             : rel.startsWith("audio/")
             ? "public, max-age=86400"
             : "no-cache";
-        writeSimpleHttp(out, 200, "OK", mime, bytes, headOnly, cache, false);
+        writeSimpleHttp(out, 200, "OK", guessMime(rel), bytes, headOnly, cache, false);
     }
 
     private byte[] tryReadAsset(AssetManager am, String assetPath) {
         try (InputStream is = am.open(assetPath); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
             byte[] buf = new byte[8192];
             int n;
-            while ((n = is.read(buf)) >= 0) {
-                baos.write(buf, 0, n);
-            }
+            while ((n = is.read(buf)) >= 0) baos.write(buf, 0, n);
             return baos.toByteArray();
         } catch (IOException e) {
             return null;
@@ -786,13 +1109,11 @@ public class RushpointHostPlugin extends Plugin {
     }
 
     private static void writeCorsPreflight(OutputStream out) throws IOException {
-        String resp = "HTTP/1.1 204 No Content\r\n"
+        out.write(("HTTP/1.1 204 No Content\r\n"
             + "Access-Control-Allow-Origin: *\r\n"
             + "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
             + "Access-Control-Allow-Headers: Content-Type\r\n"
-            + "Connection: close\r\n"
-            + "\r\n";
-        out.write(resp.getBytes(StandardCharsets.ISO_8859_1));
+            + "Connection: close\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
         out.flush();
     }
 
@@ -809,14 +1130,10 @@ public class RushpointHostPlugin extends Plugin {
         sb.append("X-Content-Type-Options: nosniff\r\n");
         sb.append("Referrer-Policy: same-origin\r\n");
         sb.append("X-Frame-Options: DENY\r\n");
-        if (cors) {
-            sb.append("Access-Control-Allow-Origin: *\r\n");
-        }
+        if (cors) sb.append("Access-Control-Allow-Origin: *\r\n");
         sb.append("Connection: close\r\n\r\n");
         out.write(sb.toString().getBytes(StandardCharsets.ISO_8859_1));
-        if (!headOnly && body.length > 0) {
-            out.write(body);
-        }
+        if (!headOnly && body.length > 0) out.write(body);
         out.flush();
     }
 
@@ -835,6 +1152,12 @@ public class RushpointHostPlugin extends Plugin {
         }
     }
 
+    private static String ipv4Prefix24(String ip) {
+        if (ip == null) return null;
+        int idx = ip.lastIndexOf('.');
+        return idx > 0 ? ip.substring(0, idx) : null;
+    }
+
     private List<LanEntry> discoverLanInterfaces() {
         List<LanEntry> out = new ArrayList<>();
         try {
@@ -844,36 +1167,30 @@ public class RushpointHostPlugin extends Plugin {
                 NetworkInterface nic = nics.nextElement();
                 if (!nic.isUp() || nic.isLoopback() || nic.isVirtual()) continue;
                 String name = nic.getName() == null ? "net" : nic.getName().toLowerCase(Locale.ROOT);
-                // Skip cellular / VPN / dummy interfaces
                 if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")
                     || name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("dummy")
                     || name.startsWith("v4-rmnet") || name.startsWith("lo")) {
                     continue;
                 }
-                Enumeration<InetAddress> addrs = nic.getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    InetAddress addr = addrs.nextElement();
-                    if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress() || addr.isLinkLocalAddress()) {
-                        continue;
-                    }
+                for (InterfaceAddress ia : nic.getInterfaceAddresses()) {
+                    InetAddress addr = ia.getAddress();
+                    if (!(addr instanceof Inet4Address) || addr.isLoopbackAddress() || addr.isLinkLocalAddress()) continue;
                     String ip = addr.getHostAddress();
                     if (ip == null || ip.startsWith("127.") || ip.equals("0.0.0.0")) continue;
+                    String bcast = ia.getBroadcast() != null ? ia.getBroadcast().getHostAddress() : null;
 
                     int score = 10;
                     if (name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap")
                         || name.startsWith("tether") || name.startsWith("rndis") || name.equals("wlan1") || name.equals("wlan2")) {
-                        score = 100; // Phone mobile hotspot interface (highest priority)
+                        score = 100;
                     } else if (name.startsWith("wlan") || name.startsWith("wifi")) {
-                        score = 80; // Connected Wi-Fi
+                        score = 80;
                     } else if (name.startsWith("eth")) {
                         score = 70;
                     }
-                    if (ip.startsWith("192.168.43.") || ip.startsWith("192.168.137.")) {
-                        score += 15; // Classic Android/Windows hotspot subnet
-                    } else if (ip.startsWith("192.168.") || ip.startsWith("10.") || is172Private(ip)) {
-                        score += 5;
-                    }
-                    out.add(new LanEntry(nic.getName(), ip, score, false));
+                    if (ip.startsWith("192.168.43.") || ip.startsWith("192.168.137.")) score += 15;
+                    else if (ip.startsWith("192.168.") || ip.startsWith("10.") || is172Private(ip)) score += 5;
+                    out.add(new LanEntry(nic.getName(), ip, bcast, score, false));
                 }
             }
         } catch (Exception ignored) {}
@@ -882,7 +1199,7 @@ public class RushpointHostPlugin extends Plugin {
         List<LanEntry> tagged = new ArrayList<>(out.size());
         for (int i = 0; i < out.size(); i++) {
             LanEntry e = out.get(i);
-            tagged.add(new LanEntry(e.name, e.address, e.score, i == 0));
+            tagged.add(new LanEntry(e.name, e.address, e.broadcast, e.score, i == 0));
         }
         return tagged;
     }
@@ -915,11 +1232,7 @@ public class RushpointHostPlugin extends Plugin {
     private static JSArray toJsArray(List<LanEntry> list) {
         JSArray arr = new JSArray();
         for (LanEntry e : list) {
-            JSObject obj = new JSObject();
-            obj.put("name", e.name);
-            obj.put("address", e.address);
-            obj.put("preferred", e.preferred);
-            arr.put(obj);
+            arr.put(new JSObject().put("name", e.name).put("address", e.address).put("preferred", e.preferred));
         }
         return arr;
     }
