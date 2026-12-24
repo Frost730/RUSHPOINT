@@ -12,5 +12,5 @@
     "resolveJsonModule": true,
     "noImplicitReturns": true
   },
-  "include": ["tests/**/*.ts", "src/shared/**/*.ts", "src/server/**/*.ts"]
+  "include": ["tests/**/*.ts", "src/shared/**/*.ts", "src/server/**/*.ts", "src/client/localHostEngine.ts"]
 }

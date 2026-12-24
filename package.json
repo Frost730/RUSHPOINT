@@ -19,15 +19,20 @@
     "test": "npm run build:tests && node --test dist/tests/tests/unit/*.test.js",
     "test:multiplayer": "npm run build:tests && node --test dist/tests/tests/multiplayer/*.test.js",
     "test:browser": "npm run build:tests && node dist/tests/tests/browser/verify.js",
-    "profile:4v4": "npm run build:tests && node dist/tests/tests/profile/soak-4v4.js"
+    "profile:4v4": "npm run build:tests && node dist/tests/tests/profile/soak-4v4.js",
+    "android:sync": "npm run build:client && npx cap sync android",
+    "android:apk": "npm run android:sync && cd android && .\\gradlew.bat assembleDebug"
   },
   "dependencies": {
+    "@capacitor/core": "^9.2.1",
     "express": "^5.1.0",
     "qrcode-generator": "^1.4.4",
     "three": "^0.175.0",
     "ws": "^8.18.1"
   },
   "devDependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/cli": "^9.2.1",
     "@fontsource/barlow-condensed": "^5.2.5",
     "@fontsource/ibm-plex-sans": "^5.2.5",
     "@types/express": "^5.0.1",

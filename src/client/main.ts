@@ -24,6 +24,7 @@ import { normalizeRoomCode, sanitizeNickname } from '../shared/validation.js';
 import { PRIMARY_WEAPONS, WEAPONS } from '../shared/weapons.js';
 import { GameEngine, type HudFrameData } from './engine.js';
 import { NetworkClient } from './network.js';
+import type { NativeHostController } from './nativeHost.js';
 import { renderQrSvg } from './qr.js';
 import {
   clearSession,
@@ -58,6 +59,15 @@ class RushpointApp {
   private engine: GameEngine | null = null;
 
   private serverInfoLoaded = false;
+  private readonly isAndroidApp = Boolean(
+    (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean; getPlatform?: () => string } }).Capacitor?.isNativePlatform?.() &&
+      (window as unknown as { Capacitor?: { getPlatform?: () => string } }).Capacitor?.getPlatform?.() === 'android'
+  );
+  private androidConnMode: 'host' | 'join-local' | 'online' = 'host';
+  private androidHostAddr = (() => {
+    try { return localStorage.getItem('rushpoint_last_lan_host') || ''; } catch { return ''; }
+  })();
+  private nativeHost: NativeHostController | null = null;
   private serverInfo: ServerInfoResponse = {
     mode: 'online',
     selectedLanIp: null,
@@ -183,6 +193,10 @@ class RushpointApp {
     });
 
     this.buildStaticShell();
+
+    if (this.isAndroidApp) {
+      window.addEventListener('rushpoint:back', () => this.handleAndroidBack());
+    }
 
     try {
       this.engine = new GameEngine({
@@ -390,6 +404,25 @@ class RushpointApp {
   }
 
   private async initServerInfoAndSession(): Promise<void> {
+    if (this.isAndroidApp) {
+      try {
+        const mod = await import('./nativeHost.js');
+        this.nativeHost = new mod.NativeHostController();
+        this.serverInfo = await this.nativeHost.refreshInterfaces();
+      } catch {
+        this.serverInfo = {
+          ...this.serverInfo,
+          mode: 'lan',
+          selectedLanIp: null,
+          lanInterfaces: [],
+          port: 3000,
+        };
+      }
+      this.serverInfoLoaded = true;
+      this.renderModeBadge();
+      this.renderScreen();
+      return;
+    }
     try {
       const resp = await fetch('/api/server-info', { cache: 'no-store' });
       if (resp.ok) {
@@ -747,6 +780,56 @@ class RushpointApp {
     }
   }
 
+  private handleAndroidBack(): void {
+    if (this.showHudEditor) {
+      this.showHudEditor = false;
+      this.renderHudEditor();
+      return;
+    }
+    if (this.showSettings) {
+      this.showSettings = false;
+      this.renderSettings();
+      return;
+    }
+    if (this.showModePopover) {
+      this.showModePopover = false;
+      this.renderModePopover();
+      return;
+    }
+    if (this.screen === 'playing') {
+      this.showPauseMenu = !this.showPauseMenu;
+      this.renderPauseMenu();
+      this.syncControlState();
+      return;
+    }
+    if (this.screen === 'lobby' || this.screen === 'result') {
+      this.leaveRoom();
+      return;
+    }
+    this.nativeHost?.exitApp();
+  }
+
+  private async ensureAndroidHostStarted(): Promise<boolean> {
+    if (!this.nativeHost) {
+      const mod = await import('./nativeHost.js');
+      this.nativeHost = new mod.NativeHostController();
+    }
+    this.serverInfo = await this.nativeHost.startHosting(3000);
+    this.serverInfoLoaded = true;
+    this.network.setTargetOrigin(null);
+    this.network.setLoopbackTransport(this.nativeHost.getLoopbackTransport());
+    this.renderModeBadge();
+    return true;
+  }
+
+  private async stopAndroidHostIfActive(): Promise<void> {
+    if (this.nativeHost?.isHosting()) {
+      this.network.setLoopbackTransport(null);
+      await this.nativeHost.stopHosting();
+      this.serverInfo = this.nativeHost.buildServerInfo();
+    }
+  }
+
   private renderModeBadge(): void {
     const isLan = this.serverInfo.mode === 'lan';
     const label = !this.serverInfoLoaded ? '...' : isLan ? 'LAN' : 'ONLINE';
@@ -842,6 +925,16 @@ class RushpointApp {
             <label class="field-label" for="input-nick">Nickname</label>
             <input id="input-nick" class="text-input" type="text" maxlength="16" placeholder="Enter your name" value="${escapeAttr(this.settings.nickname)}" autocomplete="nickname" />
 
+            ${
+              this.isAndroidApp
+                ? `<div class="conn-strip" aria-label="Connection mode">
+                    <button class="chip ${this.androidConnMode === 'host' ? 'active' : ''}" data-android-mode="host" type="button">HOST PHONE</button>
+                    <button class="chip ${this.androidConnMode === 'join-local' ? 'active' : ''}" data-android-mode="join-local" type="button">JOIN LOCAL</button>
+                    <button class="chip ${this.androidConnMode === 'online' ? 'active' : ''}" data-android-mode="online" type="button">ONLINE</button>
+                  </div>`
+                : ''
+            }
+
             <div class="mode-strip" aria-label="Game mode">
               <button class="chip ${this.selectedMenuMode === 'tdm' ? 'active' : ''}" data-menu-mode="tdm" type="button">TEAM DM</button>
               <button class="chip ${this.selectedMenuMode === 'ffa' ? 'active' : ''}" data-menu-mode="ffa" type="button">FREE-FOR-ALL</button>
@@ -868,7 +961,28 @@ class RushpointApp {
             }
 
             ${
-              this.joinModeExpanded
+              this.isAndroidApp && this.androidConnMode === 'host'
+                ? `
+              <div style="font-size:11px;color:var(--ivory-muted);margin-top:8px;">Turn on Hotspot or Wi-Fi so friends scan your QR code in any browser or the app.</div>
+              <div class="menu-actions">
+                <button class="btn btn-primary" id="btn-create-room" type="button" style="grid-column:1 / -1;">Host & Create Room</button>
+              </div>
+            `
+                : this.isAndroidApp && this.androidConnMode === 'join-local'
+                ? `
+              <div style="margin-top:10px;">
+                <label class="field-label" for="input-host-addr">Host Phone IP or Invite Link</label>
+                <input id="input-host-addr" class="text-input" type="text" placeholder="192.168.43.1:3000" value="${escapeAttr(this.androidHostAddr)}" />
+              </div>
+              <div style="margin-top:8px;">
+                <label class="field-label" for="input-room-code">Room Code (6 characters)</label>
+                <input id="input-room-code" class="text-input room-code-input" type="text" maxlength="6" placeholder="AB3CD4" value="${escapeAttr(this.pendingJoinCode)}" />
+              </div>
+              <div class="menu-actions">
+                <button class="btn btn-primary" id="btn-do-join" type="button" style="grid-column:1 / -1;">Join Local Room</button>
+              </div>
+            `
+                : this.joinModeExpanded
                 ? `
               <div style="margin-top:12px;">
                 <label class="field-label" for="input-room-code">Room Code (6 characters)</label>
@@ -903,6 +1017,17 @@ class RushpointApp {
     nickInput.addEventListener('input', () => {
       this.settings.nickname = nickInput.value;
       saveSettings(this.settings);
+    });
+
+    this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-android-mode]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const next = btn.dataset.androidMode as 'host' | 'join-local' | 'online';
+        this.androidConnMode = next;
+        this.joinModeExpanded = false;
+        this.serverInfo.mode = next === 'online' ? 'online' : 'lan';
+        this.renderModeBadge();
+        this.renderMenu();
+      });
     });
 
     this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-menu-mode]').forEach((btn) => {
@@ -946,7 +1071,66 @@ class RushpointApp {
       return cleaned;
     };
 
-    if (this.joinModeExpanded) {
+    if (this.isAndroidApp && this.androidConnMode === 'join-local') {
+      const hostInput = document.getElementById('input-host-addr') as HTMLInputElement;
+      const codeInput = document.getElementById('input-room-code') as HTMLInputElement;
+      hostInput.addEventListener('input', () => {
+        this.androidHostAddr = hostInput.value;
+      });
+      codeInput.addEventListener('input', () => {
+        this.pendingJoinCode = codeInput.value.toUpperCase();
+      });
+      document.getElementById('btn-do-join')!.addEventListener('click', async (ev) => {
+        if (this.menuBusy) return;
+        const name = requireNick();
+        if (!name) return;
+        const mod = await import('./nativeHost.js');
+        const parsed = mod.parseHostTargetInput(hostInput.value);
+        if (!parsed) {
+          this.showToast('Enter the host phone IP (e.g. 192.168.43.1:3000).', 'error');
+          hostInput.focus();
+          return;
+        }
+        const effectiveCode = parsed.roomCode ? normalizeRoomCode(parsed.roomCode) : normalizeRoomCode(codeInput.value);
+        if (!effectiveCode) {
+          this.showToast('Enter a valid 6-character room code (no 0, O, 1, or I).', 'error');
+          codeInput.focus();
+          return;
+        }
+        this.pendingJoinCode = effectiveCode;
+        codeInput.value = effectiveCode;
+        this.androidHostAddr = parsed.origin;
+        try { localStorage.setItem('rushpoint_last_lan_host', parsed.origin); } catch { /* noop */ }
+        const btn = ev.currentTarget as HTMLButtonElement;
+        const origText = btn.textContent;
+        this.menuBusy = true;
+        btn.disabled = true;
+        btn.textContent = 'Connecting...';
+        this.engine?.audio.unlock();
+        try {
+          await this.stopAndroidHostIfActive();
+          this.network.setLoopbackTransport(null);
+          this.network.setTargetOrigin(parsed.origin);
+          this.serverInfo = { ...this.serverInfo, mode: 'lan' };
+          await this.network.connect();
+          this.network.send({
+            v: PROTOCOL_VERSION,
+            t: 'join_room',
+            code: effectiveCode,
+            name,
+            primary: this.settings.primary,
+          });
+        } catch (err) {
+          this.showToast((err as Error).message, 'error');
+        } finally {
+          this.menuBusy = false;
+          if (btn.isConnected) {
+            btn.disabled = false;
+            btn.textContent = origText;
+          }
+        }
+      });
+    } else if (this.joinModeExpanded) {
       const codeInput = document.getElementById('input-room-code') as HTMLInputElement;
       codeInput.addEventListener('input', () => {
         this.pendingJoinCode = codeInput.value.toUpperCase();
@@ -972,6 +1156,13 @@ class RushpointApp {
         btn.textContent = 'Connecting...';
         this.engine?.audio.unlock();
         try {
+          if (this.isAndroidApp && this.androidConnMode === 'online') {
+            await this.stopAndroidHostIfActive();
+            const mod = await import('./nativeHost.js');
+            this.network.setLoopbackTransport(null);
+            this.network.setTargetOrigin(mod.DEFAULT_ONLINE_ORIGIN);
+            this.serverInfo = { ...this.serverInfo, mode: 'online', publicOrigin: mod.DEFAULT_ONLINE_ORIGIN };
+          }
           await this.network.connect();
           this.network.send({
             v: PROTOCOL_VERSION,
@@ -994,7 +1185,7 @@ class RushpointApp {
         nickInput.focus();
       }
     } else {
-      document.getElementById('btn-show-join')!.addEventListener('click', () => {
+      document.getElementById('btn-show-join')?.addEventListener('click', () => {
         this.joinModeExpanded = true;
         this.renderMenu();
       });
@@ -1006,9 +1197,18 @@ class RushpointApp {
         const origText = btn.textContent;
         this.menuBusy = true;
         btn.disabled = true;
-        btn.textContent = 'Connecting...';
+        btn.textContent = this.isAndroidApp && this.androidConnMode === 'host' ? 'Starting host...' : 'Connecting...';
         this.engine?.audio.unlock();
         try {
+          if (this.isAndroidApp && this.androidConnMode === 'host') {
+            await this.ensureAndroidHostStarted();
+          } else if (this.isAndroidApp && this.androidConnMode === 'online') {
+            await this.stopAndroidHostIfActive();
+            const mod = await import('./nativeHost.js');
+            this.network.setLoopbackTransport(null);
+            this.network.setTargetOrigin(mod.DEFAULT_ONLINE_ORIGIN);
+            this.serverInfo = { ...this.serverInfo, mode: 'online', publicOrigin: mod.DEFAULT_ONLINE_ORIGIN };
+          }
           await this.network.connect();
           this.network.send({
             v: PROTOCOL_VERSION,
@@ -1190,6 +1390,7 @@ class RushpointApp {
                   : `<div style="font-size:13px;color:#ffd180;text-align:center;">No LAN IPv4 address detected. Connect Wi-Fi/Ethernet and restart <code>npm run lan</code>.</div>`
               }
               ${lanSelector}
+              ${this.isAndroidApp && this.nativeHost?.isHosting() ? `<button class="btn btn-sm" id="btn-refresh-lan-ip" style="width:100%;" type="button">Refresh IP</button>` : ''}
               <div style="font-size:11px;color:var(--ivory-muted);text-align:center;">
                 ${this.serverInfo.mode === 'lan' ? 'Code works only on this LAN host.' : 'Code works only on this Online host.'}
               </div>
@@ -1385,8 +1586,36 @@ class RushpointApp {
       }
     });
 
+    document.getElementById('btn-refresh-lan-ip')?.addEventListener('click', async () => {
+      if (!this.nativeHost) return;
+      try {
+        this.serverInfo = await this.nativeHost.refreshInterfaces();
+        this.renderLobby(room);
+        this.showToast(
+          this.serverInfo.selectedLanIp
+            ? `LAN IP: ${this.serverInfo.selectedLanIp}`
+            : 'No Wi-Fi / hotspot IP found yet. Turn on Hotspot and tap Refresh IP.',
+          this.serverInfo.selectedLanIp ? 'ok' : 'info',
+          3000
+        );
+      } catch {
+        this.showToast('Could not refresh phone IP addresses.', 'error');
+      }
+    });
+
     document.getElementById('sel-lan-ip')?.addEventListener('change', async (e) => {
       const address = (e.target as HTMLSelectElement).value;
+      if (this.isAndroidApp && this.nativeHost?.isHosting()) {
+        try {
+          const picked = await this.nativeHost.setSelectedLanIp(address);
+          this.serverInfo.selectedLanIp = picked;
+          this.renderLobby(room);
+          this.showToast(`Invite address updated to ${picked}`, 'ok', 2500);
+        } catch {
+          this.showToast('Could not update LAN address.', 'error');
+        }
+        return;
+      }
       try {
         const resp = await fetch('/api/lan-interface', {
           method: 'POST',
@@ -2048,6 +2277,10 @@ class RushpointApp {
   private leaveRoom(): void {
     this.network.send({ v: PROTOCOL_VERSION, t: 'leave_room' });
     this.network.setReconnectAuth(null, null);
+    if (this.nativeHost?.isHosting()) {
+      this.network.close();
+      void this.stopAndroidHostIfActive();
+    }
     clearSession();
     this.room = null;
     this.lastResult = null;

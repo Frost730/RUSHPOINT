@@ -1,5 +1,3 @@
-import crypto from 'node:crypto';
-import type { WebSocket } from 'ws';
 import {
   FFA_MAX_PLAYERS,
   FFA_MIN_PLAYERS,
@@ -198,10 +196,18 @@ export interface RoomTelemetry {
   disconnects: number;
 }
 
+function fillRandomBytes(out: Uint8Array): Uint8Array {
+  const c = globalThis.crypto;
+  if (!c || typeof c.getRandomValues !== 'function') {
+    throw new Error('Secure Web Crypto API (globalThis.crypto.getRandomValues) is unavailable.');
+  }
+  return c.getRandomValues(out);
+}
+
 export function generateRoomCode(existing: Set<string>): string {
   for (let attempt = 0; attempt < 200; attempt++) {
     let code = '';
-    const bytes = crypto.randomBytes(ROOM_CODE_LENGTH);
+    const bytes = fillRandomBytes(new Uint8Array(ROOM_CODE_LENGTH));
     for (let i = 0; i < ROOM_CODE_LENGTH; i++) {
       code += ROOM_CODE_ALPHABET[bytes[i] % ROOM_CODE_ALPHABET.length];
     }
@@ -211,7 +217,12 @@ export function generateRoomCode(existing: Set<string>): string {
 }
 
 function generateReconnectToken(): string {
-  return crypto.randomBytes(24).toString('hex');
+  const bytes = fillRandomBytes(new Uint8Array(24));
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
 }
 
 export class GameRoom {

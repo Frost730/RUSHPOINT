@@ -344,6 +344,19 @@ input[type='text'] {
   margin-top: 12px;
 }
 
+.conn-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.conn-strip .chip {
+  font-size: 11px;
+  padding: 4px 4px;
+  min-height: 32px;
+}
+
 .mode-strip {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -1579,8 +1592,36 @@ body.touch-active .hud-killfeed { top: calc(64px + var(--safe-top)); }
     align-items: flex-start;
     padding-top: calc(8px + var(--safe-top));
     padding-bottom: calc(8px + var(--safe-bottom));
+    overflow-y: auto;
   }
   .panel { padding: 10px 12px; }
+  .menu-layout {
+    grid-template-columns: minmax(290px, 370px) 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  .brand-mark { margin-bottom: 2px; }
+  .dock-pill { font-size: 11px; padding: 1px 6px; }
+  .brand-title { font-size: 32px; line-height: 0.95; }
+  .brand-sub { display: none; }
+  .field-label { font-size: 11px; margin-bottom: 2px; }
+  .text-input,
+  .select-input { min-height: 34px; font-size: 13px; padding: 0 10px; }
+  .room-code-input { font-size: 18px; }
+  .conn-strip { margin-top: 6px; gap: 5px; }
+  .conn-strip .chip { min-height: 28px; font-size: 11px; }
+  .mode-strip { margin-top: 6px; gap: 5px; }
+  .weapon-strip { margin-top: 6px; gap: 4px; }
+  .weapon-strip .chip { font-size: 12px; }
+  .chip { min-height: 30px; font-size: 12px; padding: 2px 6px; }
+  .menu-actions { margin-top: 8px; gap: 6px; }
+  .menu-actions .btn { min-height: 36px; font-size: 14px; padding: 0 12px; }
+  .menu-preview-list { gap: 6px; margin-top: 6px; }
+  .menu-layout > div:last-child { padding-top: 52px; }
+  .menu-preview-list .map-card img { height: 70px; }
+  .menu-preview-list .map-card-meta { padding: 4px 6px; }
+  .menu-preview-list .map-card-name { font-size: 12px; }
+  .menu-preview-list .map-card-sub { display: none; }
   .lobby-panel {
     gap: 8px;
     max-height: none;

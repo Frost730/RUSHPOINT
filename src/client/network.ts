@@ -8,6 +8,12 @@ export interface NetworkCallbacks {
   onMessage: (msg: ServerMessage) => void;
 }
 
+export interface LoopbackTransport {
+  open(onServerMessage: (data: string) => void): void;
+  send(data: string): void;
+  close(): void;
+}
+
 export class NetworkClient {
   private ws: WebSocket | null = null;
   private cb: NetworkCallbacks;
@@ -19,18 +25,38 @@ export class NetworkClient {
   private reconnectAttempt = 0;
   private manualClose = false;
   private reconnectAuth: { code: string; token: string } | null = null;
+  private targetOrigin: string | null = null;
+  private loopback: LoopbackTransport | null = null;
+  private loopbackOpen = false;
   rttMs = 0;
 
   constructor(cb: NetworkCallbacks) {
     this.cb = cb;
   }
 
+  /** Override remote server origin (used by Capacitor Android to join a host phone or Render). */
+  setTargetOrigin(origin: string | null): void {
+    this.targetOrigin = origin ? origin.replace(/\/+$/, '') : null;
+  }
+
+  /** Connect directly to an in-memory LocalHostEngine on the Android host phone (0 ms latency). */
+  setLoopbackTransport(transport: LoopbackTransport | null): void {
+    this.loopback = transport;
+    if (!transport) this.loopbackOpen = false;
+  }
+
   getWsUrl(): string {
+    if (this.targetOrigin) {
+      const u = new URL(this.targetOrigin);
+      const proto = u.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${u.host}/ws`;
+    }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     return `${proto}//${window.location.host}/ws`;
   }
 
   isOpen(): boolean {
+    if (this.loopback) return this.loopbackOpen;
     return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
@@ -41,6 +67,16 @@ export class NetworkClient {
 
   connect(): Promise<void> {
     this.manualClose = false;
+    if (this.loopback) {
+      if (!this.loopbackOpen) {
+        this.loopback.open((raw) => this.handleRawMessage(raw));
+        this.loopbackOpen = true;
+      }
+      this.reconnectAttempt = 0;
+      this.rttMs = 0;
+      this.setStatus('connected');
+      return Promise.resolve();
+    }
     if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
       return Promise.resolve();
     }
@@ -73,22 +109,7 @@ export class NetworkClient {
 
       ws.onmessage = (ev) => {
         if (typeof ev.data !== 'string') return;
-        let msg: ServerMessage;
-        try {
-          msg = JSON.parse(ev.data) as ServerMessage;
-        } catch {
-          return;
-        }
-        if (msg.t === 'pong') {
-          const sent = this.pingSentAt.get(msg.cid);
-          if (sent !== undefined) {
-            const rtt = Math.max(1, performance.now() - sent);
-            this.rttMs = this.rttMs === 0 ? rtt : Math.round(this.rttMs * 0.6 + rtt * 0.4);
-            this.pingSentAt.delete(msg.cid);
-          }
-          return;
-        }
-        this.cb.onMessage(msg);
+        this.handleRawMessage(ev.data);
       };
 
       ws.onerror = () => {
@@ -121,9 +142,15 @@ export class NetworkClient {
   }
 
   send(msg: ClientMessage): boolean {
+    const raw = JSON.stringify(msg);
+    if (this.loopback) {
+      if (!this.loopbackOpen) return false;
+      this.loopback.send(raw);
+      return true;
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
-      this.ws.send(JSON.stringify(msg));
+      this.ws.send(raw);
       return true;
     } catch {
       return false;
@@ -137,11 +164,34 @@ export class NetworkClient {
       this.reconnectTimer = null;
     }
     this.stopPingLoop();
+    if (this.loopback && this.loopbackOpen) {
+      this.loopbackOpen = false;
+      this.loopback.close();
+    }
     if (this.ws) {
       this.ws.close(1000, 'Client closed');
       this.ws = null;
     }
     this.setStatus('disconnected');
+  }
+
+  private handleRawMessage(raw: string): void {
+    let msg: ServerMessage;
+    try {
+      msg = JSON.parse(raw) as ServerMessage;
+    } catch {
+      return;
+    }
+    if (msg.t === 'pong') {
+      const sent = this.pingSentAt.get(msg.cid);
+      if (sent !== undefined) {
+        const rtt = Math.max(1, performance.now() - sent);
+        this.rttMs = this.rttMs === 0 ? rtt : Math.round(this.rttMs * 0.6 + rtt * 0.4);
+        this.pingSentAt.delete(msg.cid);
+      }
+      return;
+    }
+    this.cb.onMessage(msg);
   }
 
   private setStatus(s: ConnStatus, info?: string): void {
