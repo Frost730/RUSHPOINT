@@ -59,10 +59,10 @@ Tested against the live compiled server (`createRushpointServer`) with real WebS
 
 Launched **two independent Chromium browser processes**:
 - **Desktop Context:** `1280×720`, opening `http://localhost:<port>`
-- **Phone Touch Context:** `844×390` landscape (`hasTouch: true`, `isMobile: true`, `deviceScaleFactor: 2`), opening the generated LAN invite link (`http://192.168.1.34:<port>/?room=JQB3KZ`) with fresh cache and **all non-LAN external internet requests aborted**
+- **Phone Touch Context:** `844×390` landscape (`hasTouch: true`, `isMobile: true`, `deviceScaleFactor: 2`), opening the generated LAN invite link (`http://<LAN_IP>:<port>/?room=JQB3KZ`) with fresh cache and **all non-LAN external internet requests aborted**
 
 Measured results:
-- `lanIpUsed`: `192.168.1.34` (auto-discovered; neither `localhost` nor `0.0.0.0` appeared in invite link or QR SVG)
+- `lanIpUsed`: `<LAN_IP>` (`192.168.x.x` auto-discovered; neither `localhost` nor `0.0.0.0` appeared in invite link or QR SVG)
 - `externalRequestsBlocked`: `[]` (**0** external requests attempted)
 - `desktopErrors`: `[]`, `phoneErrors`: `[]`
 - Invite prefill: Opening `/?room=JQB3KZ` automatically expanded Join view and prefilled `JQB3KZ`

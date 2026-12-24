@@ -34,10 +34,15 @@ interface SocketSession {
   inputCount: number;
   actionWindowStart: number;
   actionCount: number;
+  pingWindowStart: number;
+  pingCount: number;
   lastPingSent: number;
   lastPingId: number;
   pingTimer: NodeJS.Timeout | null;
 }
+
+const MAX_PING_PACKETS_PER_SEC = 10;
+const MAX_WS_PER_IP = 12;
 
 export function createRushpointServer(options: ServerOptions) {
   const mode = options.mode;
@@ -63,6 +68,11 @@ export function createRushpointServer(options: ServerOptions) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+    );
     next();
   });
   app.use(express.json({ limit: '4kb' }));
@@ -132,6 +142,10 @@ export function createRushpointServer(options: ServerOptions) {
     if (fs.existsSync(assetsDir)) {
       app.use('/assets', express.static(assetsDir, { maxAge: mode === 'online' ? '1y' : 0, immutable: mode === 'online' }));
     }
+    const audioDir = path.join(clientDistDir, 'audio');
+    if (fs.existsSync(audioDir)) {
+      app.use('/audio', express.static(audioDir, { maxAge: mode === 'online' ? '7d' : 0 }));
+    }
     app.use(express.static(clientDistDir, { index: false, maxAge: 0 }));
     app.get(/^(?!\/(ws|api|healthz)).*/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
@@ -148,6 +162,32 @@ export function createRushpointServer(options: ServerOptions) {
 
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_CLIENT_MSG_BYTES });
+  const maxTotalWs = maxRooms * 8 + 16;
+  const wsCountByIp = new Map<string, number>();
+
+  const getClientIp = (req: http.IncomingMessage): string => {
+    if (mode === 'online') {
+      const fwd = req.headers['x-forwarded-for'];
+      const first = (Array.isArray(fwd) ? fwd[0] : fwd)?.split(',')[0]?.trim();
+      if (first) return first;
+    }
+    return req.socket.remoteAddress ?? 'unknown';
+  };
+
+  const isAllowedOrigin = (req: http.IncomingMessage): boolean => {
+    if (mode !== 'online') return true;
+    const origin = req.headers.origin;
+    if (!origin) return true; // allow non-browser test/CLI clients
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      const reqHost = (req.headers.host ?? '').toLowerCase();
+      if (originHost === reqHost) return true;
+      if (publicOrigin && new URL(publicOrigin).host.toLowerCase() === originHost) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  };
 
   httpServer.on('upgrade', (req, socket, head) => {
     try {
@@ -156,7 +196,27 @@ export function createRushpointServer(options: ServerOptions) {
         socket.destroy();
         return;
       }
+      if (!isAllowedOrigin(req)) {
+        socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+      const clientIp = getClientIp(req);
+      const hasForwardedFor = mode === 'online' && Boolean(req.headers['x-forwarded-for']);
+      const isLoop = !hasForwardedFor && isLoopbackAddress(req.socket.remoteAddress);
+      if (wss.clients.size >= maxTotalWs || (!isLoop && (wsCountByIp.get(clientIp) ?? 0) >= MAX_WS_PER_IP)) {
+        socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(req, socket, head, (ws) => {
+        wsCountByIp.set(clientIp, (wsCountByIp.get(clientIp) ?? 0) + 1);
+        const releaseIp = () => {
+          const cur = wsCountByIp.get(clientIp) ?? 0;
+          if (cur <= 1) wsCountByIp.delete(clientIp);
+          else wsCountByIp.set(clientIp, cur - 1);
+        };
+        ws.once('close', releaseIp);
         wss.emit('connection', ws, req);
       });
     } catch {
@@ -180,6 +240,8 @@ export function createRushpointServer(options: ServerOptions) {
       inputCount: 0,
       actionWindowStart: Date.now(),
       actionCount: 0,
+      pingWindowStart: Date.now(),
+      pingCount: 0,
       lastPingSent: 0,
       lastPingId: 0,
       pingTimer: null,
@@ -288,9 +350,14 @@ export function createRushpointServer(options: ServerOptions) {
       }
 
       if (msg.t === 'ping') {
+        if (now - session.pingWindowStart >= 1000) {
+          session.pingWindowStart = now;
+          session.pingCount = 0;
+        }
+        session.pingCount++;
+        if (session.pingCount > MAX_PING_PACKETS_PER_SEC) return;
         if (session.room && session.playerId) {
           session.room.handleMessage(session.playerId, msg);
-          // Also estimate RTT using client ping echo interval isn't exact; measure server-side ping below
         } else if (ws.readyState === 1) {
           ws.send(JSON.stringify({ v: PROTOCOL_VERSION, t: 'pong', cid: msg.cid, st: Date.now() }));
         }
