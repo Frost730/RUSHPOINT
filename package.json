@@ -1,0 +1,41 @@
+{
+  "name": "rushpoint",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "RUSHPOINT - Original low-poly 3D coastal first-person shooter for LAN and online play with friends",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm run build:client && npm run build:server",
+    "build:client": "vite build",
+    "build:server": "tsc -p tsconfig.server.json",
+    "start": "node dist/server/server/index.js",
+    "lan": "node dist/server/server/index.js --lan",
+    "typecheck": "tsc -p tsconfig.client.json --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.tests.json --noEmit",
+    "build:tests": "tsc -p tsconfig.tests.json",
+    "test": "npm run build:tests && node --test dist/tests/tests/unit/*.test.js",
+    "test:multiplayer": "npm run build:tests && node --test dist/tests/tests/multiplayer/*.test.js",
+    "test:browser": "npm run build:tests && node dist/tests/tests/browser/verify.js",
+    "profile:4v4": "npm run build:tests && node dist/tests/tests/profile/soak-4v4.js"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "qrcode-generator": "^1.4.4",
+    "three": "^0.175.0",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@fontsource/barlow-condensed": "^5.2.5",
+    "@fontsource/ibm-plex-sans": "^5.2.5",
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.14.0",
+    "@types/three": "^0.175.0",
+    "@types/ws": "^8.18.1",
+    "playwright-core": "^1.52.0",
+    "typescript": "^5.8.3",
+    "vite": "^6.2.6"
+  }
+}

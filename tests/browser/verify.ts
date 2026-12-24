@@ -1,0 +1,325 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { chromium } from 'playwright-core';
+import { createRushpointServer } from '../../src/server/server.js';
+import { discoverLanInterfaces } from '../../src/server/networkUtils.js';
+
+function findSystemChrome(): string | undefined {
+  const candidates = [
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+  ];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
+async function sleep(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function main() {
+  const outDir = path.resolve(process.cwd(), 'test-artifacts');
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const lanIfaces = discoverLanInterfaces();
+  const lanIp = lanIfaces[0]?.address ?? '127.0.0.1';
+  const srv = createRushpointServer({
+    mode: 'lan',
+    port: 0,
+    maxRooms: 2,
+    clientDistDir: path.resolve(process.cwd(), 'dist', 'client'),
+    selectedLanIp: lanIp,
+  });
+  const { port } = await srv.start();
+  const hostUrl = `http://localhost:${port}`;
+  const lanOrigin = `http://${lanIp}:${port}`;
+  console.log(`Test LAN server started: host=${hostUrl}, inviteOrigin=${lanOrigin}`);
+
+  const executablePath = findSystemChrome();
+  const launchOpts = {
+    headless: true,
+    executablePath,
+    args: [
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
+      '--no-sandbox',
+    ],
+  };
+  // Launch TWO independent browser instances simulating a real laptop and a real phone!
+  const browser = await chromium.launch(launchOpts);
+  const phoneBrowser = await chromium.launch(launchOpts);
+
+  const externalBlocked: string[] = [];
+  const desktopErrors: string[] = [];
+  const phoneErrors: string[] = [];
+
+  try {
+    // 1. Desktop Browser Context (1280x720) — fresh cache
+    const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
+    const desktop = await desktopCtx.newPage();
+    desktop.on('pageerror', (e) => desktopErrors.push(String(e)));
+    desktop.on('console', (m) => { if (m.type() === 'error') desktopErrors.push(m.text()); });
+
+    // Block ALL external internet traffic to prove offline LAN works!
+    await desktop.route('**/*', (route) => {
+      const url = route.request().url();
+      if (url.startsWith(hostUrl) || url.startsWith(lanOrigin) || url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('ws://localhost:') || url.startsWith(`ws://${lanIp}:`)) {
+        void route.continue();
+      } else {
+        externalBlocked.push(`desktop:${url}`);
+        void route.abort('internetdisconnected');
+      }
+    });
+
+    await desktop.goto(hostUrl, { waitUntil: 'networkidle' });
+    await sleep(800);
+    await desktop.screenshot({ path: path.join(outDir, 'desktop-menu.png') });
+    // Also inspect Monsoon Market & Relay Ridge previews in live 3D!
+    await desktop.click('[data-map="monsoon-market"]');
+    await sleep(500);
+    await desktop.screenshot({ path: path.join(outDir, 'desktop-menu-monsoon.png') });
+    await desktop.click('[data-map="relay-ridge"]');
+    await sleep(500);
+    await desktop.screenshot({ path: path.join(outDir, 'desktop-menu-relay.png') });
+    await desktop.click('[data-map="net-yard"]');
+    await sleep(300);
+
+    // Verify LAN badge is shown
+    const badgeText = await desktop.locator('#btn-mode-info').textContent();
+    if (!badgeText?.includes('LAN')) throw new Error(`Expected LAN badge, got: ${badgeText}`);
+
+    // Enter nickname and create room
+    await desktop.fill('#input-nick', 'LaptopHost');
+    await desktop.click('#btn-create-room');
+    await desktop.waitForSelector('.lobby-code', { timeout: 10000 });
+    await sleep(400);
+
+    const roomCode = (await desktop.locator('.lobby-code').textContent())?.trim() ?? '';
+    const inviteLink = await desktop.locator('#invite-link-input').inputValue();
+    console.log(`Created room ${roomCode} with invite link: ${inviteLink}`);
+
+    if (lanIp !== '127.0.0.1' && (inviteLink.includes('localhost') || inviteLink.includes('0.0.0.0'))) {
+      throw new Error(`LAN invite must NEVER contain localhost or 0.0.0.0! Got: ${inviteLink}`);
+    }
+    const qrCount = await desktop.locator('.qr-wrap svg').count();
+    if (qrCount !== 1) throw new Error('QR SVG not rendered locally in lobby!');
+    await desktop.screenshot({ path: path.join(outDir, 'desktop-lobby.png') });
+
+    // 2. Phone Touch Browser Context (844x390 landscape, hasTouch=true) — fresh cache + external internet blocked
+    const phoneCtx = await phoneBrowser.newContext({
+      viewport: { width: 844, height: 390 },
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+    });
+    const phone = await phoneCtx.newPage();
+    phone.on('pageerror', (e) => phoneErrors.push(String(e)));
+    phone.on('console', (m) => { if (m.type() === 'error') phoneErrors.push(m.text()); });
+
+    await phone.route('**/*', (route) => {
+      const url = route.request().url();
+      if (url.startsWith(lanOrigin) || url.startsWith(hostUrl) || url.startsWith('data:') || url.startsWith('blob:') || url.startsWith(`ws://${lanIp}:`) || url.startsWith('ws://localhost:')) {
+        void route.continue();
+      } else {
+        externalBlocked.push(`phone:${url}`);
+        void route.abort('internetdisconnected');
+      }
+    });
+
+    // Open the actual LAN invite link on phone!
+    await phone.goto(inviteLink, { waitUntil: 'networkidle' });
+    await sleep(600);
+
+    // Confirm room code was prefilled by invite link!
+    const prefilledCode = await phone.evaluate(() => {
+      const el = document.getElementById('input-room-code') as HTMLInputElement | null;
+      return el ? el.value : null;
+    });
+    console.log('Phone prefilledCode (via evaluate):', prefilledCode);
+    if (prefilledCode !== roomCode) {
+      throw new Error(`Expected invite link to prefill ${roomCode}, got ${prefilledCode}`);
+    }
+    await phone.fill('#input-nick', 'PhoneGuest');
+    await phone.click('#btn-do-join');
+    await phone.waitForSelector('.lobby-code', { timeout: 10000 });
+    await sleep(400);
+    await phone.screenshot({ path: path.join(outDir, 'phone-lobby.png') });
+
+    // Both ready up and host starts match
+    await desktop.click('#btn-toggle-ready');
+    await phone.click('#btn-toggle-ready');
+    await sleep(300);
+    await desktop.waitForSelector('#btn-start-match:not([disabled])', { timeout: 8000 });
+    await desktop.click('#btn-start-match');
+
+    // Wait for HUD & 3s countdown to complete
+    await desktop.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 });
+    await phone.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 });
+    await sleep(3900);
+
+    await desktop.screenshot({ path: path.join(outDir, 'desktop-match.png') });
+    await phone.screenshot({ path: path.join(outDir, 'phone-match.png') });
+
+    // Verify phone portrait rotate hint screenshot
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await sleep(250);
+    await phone.screenshot({ path: path.join(outDir, 'phone-portrait.png') });
+    await phone.setViewportSize({ width: 844, height: 390 });
+    await sleep(250);
+
+    // Verify touch targets >= 48 CSS px on phone
+    const btnMetrics = await phone.evaluate(() => {
+      const ids = ['touch-fire-right', 'touch-aim', 'touch-jump', 'touch-reload', 'touch-crouch', 'touch-swap', 'touch-score', 'touch-menu'];
+      return ids.map((id) => {
+        const el = document.getElementById(id)!;
+        const r = el.getBoundingClientRect();
+        return { id, w: Math.round(r.width), h: Math.round(r.height), right: Math.round(r.right), bottom: Math.round(r.bottom), vw: window.innerWidth, vh: window.innerHeight };
+      });
+    });
+    console.log('Phone touch target metrics:', btnMetrics);
+    for (const m of btnMetrics) {
+      if (m.w < 48 || m.h < 48) throw new Error(`Touch button ${m.id} smaller than 48px: ${m.w}x${m.h}`);
+      if (m.right > m.vw + 2 || m.bottom > m.vh + 2) throw new Error(`Touch button ${m.id} clipped offscreen: ${JSON.stringify(m)}`);
+    }
+
+    // Verify MULTI-TOUCH simultaneous movement (pointerId 1 on left joystick) + aim & fire (pointerId 2 on right fire btn dragging!)
+    const room = srv.roomManager.rooms.get(roomCode)!;
+    const phonePlayer = Array.from(room.players.values()).find((p) => p.name === 'PhoneGuest')!;
+    const beforeX = phonePlayer.move.x;
+    const beforeZ = phonePlayer.move.z;
+    const beforeAmmo = phonePlayer.ammo[0];
+    const beforeYaw = phonePlayer.yaw;
+
+    const cdp = await phoneCtx.newCDPSession(phone);
+    // Start thumb 1 on left move zone (x=130, y=280) and thumb 2 on right fire button center
+    const fireRect = await phone.locator('#touch-fire-right').boundingBox();
+    const fx = fireRect!.x + fireRect!.width / 2;
+    const fy = fireRect!.y + fireRect!.height / 2;
+
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchStart',
+      touchPoints: [
+        { x: 130, y: 280, id: 1 },
+        { x: fx, y: fy, id: 2 },
+      ],
+    });
+    // Move thumb 1 up-forward (outer-ring sprint!) AND drag thumb 2 left to aim while firing!
+    for (let s = 1; s <= 12; s++) {
+      await cdp.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [
+          { x: 130, y: 280 - s * 6, id: 1 },
+          { x: fx - s * 8, y: fy - s * 2, id: 2 },
+        ],
+      });
+      await sleep(55);
+    }
+    await cdp.send('Input.dispatchTouchEvent', {
+      type: 'touchEnd',
+      touchPoints: [],
+    });
+    await sleep(200);
+
+    const movedDist = Math.hypot(phonePlayer.move.x - beforeX, phonePlayer.move.z - beforeZ);
+    const ammoUsed = beforeAmmo - phonePlayer.ammo[0];
+    const yawChanged = Math.abs(phonePlayer.yaw - beforeYaw);
+    console.log(`Multi-touch result -> movedDist=${movedDist.toFixed(2)}m, ammoUsed=${ammoUsed}, yawDelta=${yawChanged.toFixed(3)}rad`);
+    if (movedDist < 0.8) throw new Error(`Expected simultaneous touch movement, got ${movedDist.toFixed(2)}m`);
+    if (ammoUsed < 1) throw new Error(`Expected simultaneous touch firing, ammoUsed=${ammoUsed}`);
+    if (yawChanged < 0.05) throw new Error(`Expected simultaneous drag-to-aim on fire button, yawDelta=${yawChanged}`);
+
+    // Move desktop player with WASD too and confirm server agrees
+    const hostPlayer = Array.from(room.players.values()).find((p) => p.name === 'LaptopHost')!;
+    const hBefore = Math.hypot(hostPlayer.move.x, hostPlayer.move.z);
+    await desktop.keyboard.down('KeyD');
+    await sleep(600);
+    await desktop.keyboard.up('KeyD');
+    await sleep(180);
+    const hAfter = Math.hypot(hostPlayer.move.x, hostPlayer.move.z);
+    console.log(`Desktop movement check: distFromOrigin ${hBefore.toFixed(2)} -> ${hAfter.toFixed(2)}`);
+
+    // Finish the 1v1 match cleanly via real direct duel on south open quay (z=12.6)
+    hostPlayer.move.x = -3.0; hostPlayer.move.y = 0; hostPlayer.move.z = 12.6; hostPlayer.spawnProtectTimer = 0; hostPlayer.lastSpawnTick = room.tickCount + 1;
+    phonePlayer.move.x = 3.0; phonePlayer.move.y = 0; phonePlayer.move.z = 12.6; phonePlayer.spawnProtectTimer = 0; phonePlayer.lastSpawnTick = room.tickCount + 1;
+    room.scores = [9, 0];
+    phonePlayer.hp = 20;
+    phonePlayer.alive = true;
+    hostPlayer.alive = true;
+    hostPlayer.ammo[0] = 30;
+    hostPlayer.reloadTimer = 0;
+    hostPlayer.swapTimer = 0;
+    // Submit real validated shot input on host so desktop client receives real kill_feed + match_result!
+    hostPlayer.fireCooldown = 0;
+    room.handleMessage(hostPlayer.id, {
+      v: 1,
+      t: 'input',
+      seq: hostPlayer.lastSeq + 1000,
+      mx: 0,
+      mz: 0,
+      yaw: -Math.PI / 2,
+      pitch: -0.05,
+      flags: 8, // INPUT_FIRE
+      jEdge: hostPlayer.lastJumpEdge,
+      rEdge: hostPlayer.lastReloadEdge,
+      fEdge: hostPlayer.lastFireEdge + 1,
+      slot: 0,
+      rTick: room.tickCount,
+    });
+    room.tick(1 / 30);
+    await desktop.waitForSelector('text=VICTORY', { timeout: 5000 });
+    await sleep(350);
+
+    const hasResult = await desktop.locator('text=VICTORY').count();
+    await desktop.screenshot({ path: path.join(outDir, 'desktop-result.png') });
+    await phone.screenshot({ path: path.join(outDir, 'phone-result.png') });
+
+    // Verify Rematch button resets cleanly back to lobby with group intact!
+    await desktop.click('#btn-rematch');
+    await desktop.waitForSelector('.lobby-code', { timeout: 5000 });
+    await phone.waitForSelector('.lobby-code', { timeout: 5000 });
+
+    // Clean summary
+    const report = {
+      roomCode,
+      inviteLink,
+      lanIpUsed: lanIp,
+      externalRequestsBlocked: externalBlocked,
+      desktopErrors,
+      phoneErrors,
+      phoneTouchMetrics: btnMetrics,
+      multiTouch: { movedDist: Number(movedDist.toFixed(2)), ammoUsed, yawDeltaRad: Number(yawChanged.toFixed(3)) },
+      resultScreenShown: hasResult > 0,
+      screenshotsSaved: [
+        'desktop-menu.png',
+        'desktop-lobby.png',
+        'phone-lobby.png',
+        'desktop-match.png',
+        'phone-match.png',
+        'phone-portrait.png',
+        'desktop-result.png',
+        'phone-result.png',
+      ],
+    };
+    fs.writeFileSync(path.join(outDir, 'browser-report.json'), JSON.stringify(report, null, 2));
+    console.log('\nBrowser verification report:\n', JSON.stringify(report, null, 2));
+
+    if (externalBlocked.length > 0) {
+      throw new Error(`Unexpected external requests attempted: ${externalBlocked.join(', ')}`);
+    }
+    if (desktopErrors.length > 0 || phoneErrors.length > 0) {
+      throw new Error(`Browser console/page errors: desktop=${JSON.stringify(desktopErrors)} phone=${JSON.stringify(phoneErrors)}`);
+    }
+  } finally {
+    await browser.close();
+    await phoneBrowser.close();
+    await srv.stop();
+  }
+}
+
+main().catch((err) => {
+  console.error('Browser verification failed:', err);
+  process.exit(1);
+});

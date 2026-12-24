@@ -1,0 +1,27 @@
+RUSHPOINT Offline Weapon Audio — CC0 1.0 Universal (Public Domain) Credits
+
+All files in this folder are free CC0 / Public Domain audio clips bundled locally
+so RUSHPOINT works 100% offline with zero external runtime requests.
+
+Firing Sounds (Openverse / Freesound, license=cc0):
+- fire_carbine.mp3  : "G36-E Fire" by CS279 (CC0 1.0)
+- fire_smg.mp3      : "Silenced Shot" by magnuswaker (CC0 1.0)
+- fire_shotgun.mp3  : "Shotgun Blast 1" by magnuswaker (CC0 1.0)
+- fire_sniper.mp3   : "Sniper Rifle" by SuperPhat (CC0 1.0)
+- fire_pistol.mp3   : "9mm_gunshot.wav" by mnslugger20 (CC0 1.0)
+
+Reload & Mechanical Action Tracks (trimmed & downsampled to 44.1 kHz 16-bit mono):
+- rel_shotgun_shells.mp3     : "Shotgun Reload Sound Effects" (4 Shell Reload) by zer0_sol, OpenGameArt.org (CC0 1.0)
+- rel_carbine_mag_out.wav    : Free Firearms Sound Library (AR-15 D_5) by Ben Jaszczak et al. (CC0 1.0)
+- rel_carbine_mag_in.wav     : Free Firearms Sound Library (AR-15 D_4) by Ben Jaszczak et al. (CC0 1.0)
+- rel_carbine_bolt_drop.wav  : Free Firearms Sound Library (AR-15 D_11) by Ben Jaszczak et al. (CC0 1.0)
+- rel_smg_mag_out.wav        : Free Firearms Sound Library (Carl Gustav M45 G_9) by Ben Jaszczak et al. (CC0 1.0)
+- rel_smg_mag_in.wav         : Free Firearms Sound Library (Carl Gustav M45 G_8) by Ben Jaszczak et al. (CC0 1.0)
+- rel_smg_bolt_lock.wav      : Free Firearms Sound Library (Carl Gustav M45 G_10) by Ben Jaszczak et al. (CC0 1.0)
+- rel_shotgun_pump.wav       : Free Firearms Sound Library (Benelli Nova O_2) by Ben Jaszczak et al. (CC0 1.0)
+- rel_sniper_mag_out.wav     : Free Firearms Sound Library (Tikka T3 W_5) by Ben Jaszczak et al. (CC0 1.0)
+- rel_sniper_mag_in.wav      : Free Firearms Sound Library (Tikka T3 W_4) by Ben Jaszczak et al. (CC0 1.0)
+- rel_sniper_bolt_cycle.wav  : Free Firearms Sound Library (Tikka T3 W_16) by Ben Jaszczak et al. (CC0 1.0)
+- rel_pistol_mag_out.wav     : Free Firearms Sound Library (Walther PPQ X_5) by Ben Jaszczak et al. (CC0 1.0)
+- rel_pistol_mag_in.wav      : Free Firearms Sound Library (Walther PPQ X_4) by Ben Jaszczak et al. (CC0 1.0)
+- rel_pistol_slide_drop.wav  : Free Firearms Sound Library (Walther PPQ X_17) by Ben Jaszczak et al. (CC0 1.0)

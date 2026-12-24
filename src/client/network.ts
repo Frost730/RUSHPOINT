@@ -1,0 +1,173 @@
+import { PING_INTERVAL_MS, PROTOCOL_VERSION } from '../shared/constants.js';
+import type { ClientMessage, ServerMessage } from '../shared/types.js';
+
+export type ConnStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
+
+export interface NetworkCallbacks {
+  onStatus: (status: ConnStatus, info?: string) => void;
+  onMessage: (msg: ServerMessage) => void;
+}
+
+export class NetworkClient {
+  private ws: WebSocket | null = null;
+  private cb: NetworkCallbacks;
+  private status: ConnStatus = 'disconnected';
+  private pingTimer: number | null = null;
+  private pingCid = 0;
+  private pingSentAt = new Map<number, number>();
+  private reconnectTimer: number | null = null;
+  private reconnectAttempt = 0;
+  private manualClose = false;
+  private reconnectAuth: { code: string; token: string } | null = null;
+  rttMs = 0;
+
+  constructor(cb: NetworkCallbacks) {
+    this.cb = cb;
+  }
+
+  getWsUrl(): string {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
+  }
+
+  isOpen(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+  }
+
+  setReconnectAuth(code: string | null, token: string | null): void {
+    if (code && token) this.reconnectAuth = { code, token };
+    else this.reconnectAuth = null;
+  }
+
+  connect(): Promise<void> {
+    this.manualClose = false;
+    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+      return Promise.resolve();
+    }
+
+    return new Promise((resolve, reject) => {
+      this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
+      let settled = false;
+
+      const ws = new WebSocket(this.getWsUrl());
+      this.ws = ws;
+
+      ws.onopen = () => {
+        this.reconnectAttempt = 0;
+        this.setStatus('connected');
+        this.startPingLoop();
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+        // Automatically attempt token reconnect if we lost socket mid-room
+        if (this.reconnectAuth) {
+          this.send({
+            v: PROTOCOL_VERSION,
+            t: 'reconnect',
+            code: this.reconnectAuth.code,
+            token: this.reconnectAuth.token,
+          });
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data !== 'string') return;
+        let msg: ServerMessage;
+        try {
+          msg = JSON.parse(ev.data) as ServerMessage;
+        } catch {
+          return;
+        }
+        if (msg.t === 'pong') {
+          const sent = this.pingSentAt.get(msg.cid);
+          if (sent !== undefined) {
+            const rtt = Math.max(1, performance.now() - sent);
+            this.rttMs = this.rttMs === 0 ? rtt : Math.round(this.rttMs * 0.6 + rtt * 0.4);
+            this.pingSentAt.delete(msg.cid);
+          }
+          return;
+        }
+        this.cb.onMessage(msg);
+      };
+
+      ws.onerror = () => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Could not connect to game server WebSocket.'));
+        }
+      };
+
+      ws.onclose = () => {
+        this.stopPingLoop();
+        this.ws = null;
+        if (this.manualClose) {
+          this.setStatus('disconnected');
+          return;
+        }
+        if (this.reconnectAuth && this.reconnectAttempt < 8) {
+          const delay = Math.min(8000, 600 * Math.pow(1.6, this.reconnectAttempt));
+          this.reconnectAttempt++;
+          this.setStatus('reconnecting', `Reconnecting in ${(delay / 1000).toFixed(1)}s...`);
+          this.reconnectTimer = window.setTimeout(() => {
+            this.reconnectTimer = null;
+            void this.connect().catch(() => {});
+          }, delay);
+        } else {
+          this.setStatus('disconnected', 'Connection lost.');
+        }
+      };
+    });
+  }
+
+  send(msg: ClientMessage): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      this.ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  close(): void {
+    this.manualClose = true;
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.stopPingLoop();
+    if (this.ws) {
+      this.ws.close(1000, 'Client closed');
+      this.ws = null;
+    }
+    this.setStatus('disconnected');
+  }
+
+  private setStatus(s: ConnStatus, info?: string): void {
+    this.status = s;
+    this.cb.onStatus(s, info);
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    this.pingTimer = window.setInterval(() => {
+      if (!this.isOpen()) return;
+      const cid = ++this.pingCid;
+      this.pingSentAt.set(cid, performance.now());
+      if (this.pingSentAt.size > 10) {
+        const firstKey = this.pingSentAt.keys().next().value;
+        if (firstKey !== undefined) this.pingSentAt.delete(firstKey);
+      }
+      this.send({ v: PROTOCOL_VERSION, t: 'ping', cid });
+    }, PING_INTERVAL_MS);
+  }
+
+  private stopPingLoop(): void {
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    this.pingSentAt.clear();
+  }
+}

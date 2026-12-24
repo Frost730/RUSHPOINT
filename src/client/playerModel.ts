@@ -1,0 +1,443 @@
+import * as THREE from 'three';
+import { TEAM_COLORS } from '../shared/constants.js';
+import type { TeamId, WeaponId } from '../shared/types.js';
+import { buildDetailedWeapon, createWeaponMaterials, type BuiltWeapon } from './weaponMeshes.js';
+
+function makeMarkerSprite(
+  team: TeamId,
+  name: string,
+  accentHex?: string,
+  isFfa = false
+): { sprite: THREE.Sprite; tex: THREE.CanvasTexture; mat: THREE.SpriteMaterial } {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 96;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, 256, 96);
+
+  const color = accentHex ?? TEAM_COLORS[team];
+  ctx.font = 'bold 28px sans-serif';
+  const tw = Math.min(220, ctx.measureText(name).width + 26);
+  ctx.fillStyle = 'rgba(14, 34, 56, 0.86)';
+  ctx.fillRect(128 - tw / 2, 8, tw, 36);
+  ctx.fillStyle = '#F7F3E8';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(name.slice(0, 14), 128, 26);
+
+  ctx.fillStyle = color;
+  ctx.strokeStyle = '#0E2238';
+  ctx.lineWidth = 4;
+  ctx.beginPath();
+  if (isFfa) {
+    // Crisp hexagon badge for Free-For-All players
+    for (let i = 0; i < 6; i++) {
+      const a = (i / 6) * Math.PI * 2 - Math.PI / 2;
+      const px = 128 + Math.cos(a) * 16;
+      const py = 70 + Math.sin(a) * 16;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+  } else if (team === 0) {
+    ctx.moveTo(112, 54);
+    ctx.lineTo(144, 54);
+    ctx.lineTo(128, 86);
+  } else {
+    ctx.moveTo(128, 52);
+    ctx.lineTo(146, 70);
+    ctx.lineTo(128, 88);
+    ctx.lineTo(110, 70);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  // depthTest: true so markers are never revealed through walls
+  const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: true, depthWrite: false });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(1.5, 0.56, 1);
+  sprite.position.set(0, 2.28, 0);
+  return { sprite, tex, mat };
+}
+
+function makeNumberPlateTexture(label: string, accent: string): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d')!;
+  ctx.fillStyle = '#10243B';
+  ctx.fillRect(0, 0, 64, 64);
+  ctx.strokeStyle = accent;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(4, 4, 56, 56);
+  ctx.fillStyle = '#F7F3E8';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, 32, 34);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export class RemotePlayerModel {
+  readonly group = new THREE.Group();
+  readonly bodyRoot = new THREE.Group();
+  readonly upperBody = new THREE.Group();
+  readonly aimPivot = new THREE.Group(); // holds BOTH shoulders/arms + gun rigidly aligned at ANY pitch!
+  readonly headPivot = new THREE.Group();
+  readonly leftLeg = new THREE.Group();
+  readonly leftKnee = new THREE.Group();
+  readonly rightLeg = new THREE.Group();
+  readonly rightKnee = new THREE.Group();
+  readonly weaponSocket = new THREE.Group();
+  readonly shieldMesh: THREE.Mesh;
+  readonly blobShadow: THREE.Mesh;
+  readonly marker: THREE.Sprite;
+  private markerTex: THREE.CanvasTexture;
+  private markerMat: THREE.SpriteMaterial;
+  private gunModels: Record<WeaponId, BuiltWeapon>;
+  private ownMaterials: THREE.Material[] = [];
+  private ownGeos: THREE.BufferGeometry[] = [];
+  private ownTextures: THREE.Texture[] = [];
+  private walkPhase = 0;
+  private recoilKick = 0;
+  private currentName: string;
+  private currentWeapon: WeaponId = 'carbine';
+  readonly team: TeamId;
+  readonly accentHex: string;
+  readonly isFfa: boolean;
+
+  constructor(team: TeamId, name: string, accentHex?: string, suitHex?: string, isFfa = false) {
+    this.team = team;
+    this.currentName = name;
+    this.isFfa = isFfa;
+    this.accentHex = accentHex ?? TEAM_COLORS[team];
+
+    const teamColor = this.accentHex;
+    const resolvedSuitHex = suitHex ?? (team === 0 ? '#2C6A91' : '#946224');
+    const suitMat = this.trackMat(new THREE.MeshStandardMaterial({ color: resolvedSuitHex, flatShading: true, roughness: 0.78 }));
+    const suitDark = this.trackMat(new THREE.MeshStandardMaterial({ color: '#334D66', flatShading: true, roughness: 0.80 }));
+    const vestMat = this.trackMat(new THREE.MeshStandardMaterial({ color: teamColor, flatShading: true, roughness: 0.52 }));
+    const navyMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#22405E', flatShading: true, roughness: 0.70 }));
+    const ivoryMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#F0E9DA', flatShading: true, roughness: 0.65 }));
+    const orangeMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#F26419', flatShading: true, roughness: 0.50 }));
+    const skinMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#E2BD9E', flatShading: true, roughness: 0.84 }));
+    const visorMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#356E90', flatShading: true, roughness: 0.18, metalness: 0.62 }));
+    const padMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#4A5F72', flatShading: true, roughness: 0.82 }));
+
+    const box = (parent: THREE.Object3D, w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) => {
+      const m = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(w, h, d)), mat);
+      m.position.set(x, y, z);
+      if (rx || ry || rz) m.rotation.set(rx, ry, rz);
+      parent.add(m);
+      return m;
+    };
+
+    // Blob shadow disc underneath feet
+    const shGeo = this.trackGeo(new THREE.CircleGeometry(0.48, 14));
+    shGeo.rotateX(-Math.PI / 2);
+    const shMat = this.trackMat(new THREE.MeshBasicMaterial({ color: '#000000', transparent: true, opacity: 0.30, depthWrite: false }));
+    this.blobShadow = new THREE.Mesh(shGeo, shMat);
+    this.blobShadow.position.y = 0.02;
+    this.group.add(this.blobShadow);
+
+    // Spawn protection shimmer shell
+    const shieldGeo = this.trackGeo(new THREE.CylinderGeometry(0.56, 0.56, 1.92, 12, 1, true));
+    const shieldMat = this.trackMat(
+      new THREE.MeshBasicMaterial({ color: teamColor, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false })
+    );
+    this.shieldMesh = new THREE.Mesh(shieldGeo, shieldMat);
+    this.shieldMesh.position.y = 0.96;
+    this.shieldMesh.visible = false;
+    this.group.add(this.shieldMesh);
+
+    this.group.add(this.bodyRoot);
+
+    // --- Articulated Legs (thigh + holster/pouch + knee pad + shin + sculpted boot) ---
+    const buildLeg = (side: -1 | 1, legPivot: THREE.Group, kneePivot: THREE.Group) => {
+      legPivot.position.set(side * 0.145, 0.80, 0);
+      box(legPivot, 0.20, 0.38, 0.22, suitDark, 0, -0.19, 0);
+      if (side === 1) {
+        box(legPivot, 0.07, 0.18, 0.13, padMat, 0.11, -0.20, -0.02); // thigh drop holster
+      } else {
+        box(legPivot, 0.06, 0.14, 0.14, orangeMat, -0.11, -0.17, 0); // utility pouch
+      }
+      kneePivot.position.set(0, -0.38, 0);
+      legPivot.add(kneePivot);
+      box(kneePivot, 0.16, 0.12, 0.08, padMat, 0, 0.01, -0.11); // knee pad
+      box(kneePivot, 0.17, 0.30, 0.19, navyMat, 0, -0.15, 0.01); // shin
+      box(kneePivot, 0.18, 0.12, 0.29, padMat, 0, -0.34, -0.04); // tactical boot upper
+      box(kneePivot, 0.19, 0.04, 0.31, suitDark, 0, -0.40, -0.04); // boot sole
+      this.bodyRoot.add(legPivot);
+    };
+    buildLeg(-1, this.leftLeg, this.leftKnee);
+    buildLeg(1, this.rightLeg, this.rightKnee);
+
+    // --- Upper body pivot at hips (y = 0.80) ---
+    this.upperBody.position.set(0, 0.80, 0);
+    // Natural bladed shooting stance (~10° yaw turns right shoulder slightly back behind stock)
+    this.upperBody.rotation.y = 0.18;
+    this.bodyRoot.add(this.upperBody);
+
+    // Pelvis & tactical utility belt
+    box(this.upperBody, 0.48, 0.14, 0.27, suitDark, 0, 0.05, 0);
+    box(this.upperBody, 0.51, 0.075, 0.30, padMat, 0, 0.08, 0);
+    box(this.upperBody, 0.09, 0.065, 0.05, orangeMat, 0, 0.08, -0.15);
+    box(this.upperBody, 0.10, 0.10, 0.08, suitMat, -0.24, 0.06, -0.04);
+    box(this.upperBody, 0.10, 0.10, 0.08, suitMat, 0.24, 0.06, 0.02);
+
+    // Torso & layered tactical plate carrier vest
+    box(this.upperBody, 0.50, 0.54, 0.28, suitMat, 0, 0.35, 0);
+    box(this.upperBody, 0.54, 0.40, 0.33, vestMat, 0, 0.38, 0);
+    box(this.upperBody, 0.42, 0.30, 0.06, navyMat, 0, 0.40, -0.18);
+    // Front triple magazine pouches across chest
+    for (let i = -1; i <= 1; i++) {
+      box(this.upperBody, 0.09, 0.15, 0.06, padMat, i * 0.115, 0.28, -0.205);
+      box(this.upperBody, 0.08, 0.03, 0.064, ivoryMat, i * 0.115, 0.34, -0.205);
+    }
+    // Shoulder pauldrons / harness straps
+    box(this.upperBody, 0.16, 0.06, 0.32, padMat, -0.20, 0.60, 0);
+    box(this.upperBody, 0.16, 0.06, 0.32, padMat, 0.20, 0.60, 0);
+
+    // Coastal comms backpack + radio whip antenna + squad patch
+    box(this.upperBody, 0.34, 0.36, 0.18, padMat, 0, 0.40, 0.23);
+    box(this.upperBody, 0.28, 0.08, 0.19, vestMat, 0, 0.52, 0.23);
+    const patchLabel = this.isFfa
+      ? (name.trim()[0]?.toUpperCase() || 'F')
+      : team === 0 ? 'C' : 'A';
+    const numTex = makeNumberPlateTexture(patchLabel, teamColor);
+    this.ownTextures.push(numTex);
+    const patchMat = this.trackMat(new THREE.MeshBasicMaterial({ map: numTex }));
+    const patch = new THREE.Mesh(this.trackGeo(new THREE.PlaneGeometry(0.18, 0.18)), patchMat);
+    patch.position.set(0, 0.36, 0.325);
+    this.upperBody.add(patch);
+    const ant = new THREE.Mesh(this.trackGeo(new THREE.CylinderGeometry(0.012, 0.016, 0.36, 5)), navyMat);
+    ant.position.set(-0.13, 0.72, 0.24);
+    ant.rotation.x = 0.08;
+    this.upperBody.add(ant);
+    box(this.upperBody, 0.03, 0.03, 0.03, orangeMat, -0.13, 0.90, 0.255);
+
+    // Neck collar
+    box(this.upperBody, 0.18, 0.10, 0.18, navyMat, 0, 0.64, -0.01);
+
+    // --- Head + Layered Tactical Helmet + Visor + Headset + NVG Mount ---
+    this.headPivot.position.set(0, 0.68, -0.01);
+    this.headPivot.rotation.y = -0.18;
+    box(this.headPivot, 0.30, 0.30, 0.30, skinMat, 0, 0.15, 0);
+    box(this.headPivot, 0.31, 0.12, 0.31, navyMat, 0, 0.06, 0); // balaclava
+    box(this.headPivot, 0.36, 0.18, 0.38, vestMat, 0, 0.25, 0.01); // helmet dome
+    box(this.headPivot, 0.39, 0.06, 0.40, navyMat, 0, 0.18, 0.02); // side rim
+    box(this.headPivot, 0.08, 0.03, 0.34, ivoryMat, 0, 0.345, 0.01); // top stripe
+    box(this.headPivot, 0.08, 0.08, 0.06, padMat, 0, 0.28, -0.19); // NVG bracket
+    box(this.headPivot, 0.32, 0.10, 0.07, visorMat, 0, 0.17, -0.155); // visor goggles
+    box(this.headPivot, 0.06, 0.03, 0.02, orangeMat, 0, 0.22, -0.19);
+    box(this.headPivot, 0.06, 0.13, 0.11, padMat, -0.185, 0.14, 0.01); // ear cup L
+    box(this.headPivot, 0.06, 0.13, 0.11, padMat, 0.185, 0.14, 0.01); // ear cup R
+    box(this.headPivot, 0.14, 0.02, 0.02, padMat, -0.10, 0.08, -0.13, 0, 0.5, 0); // boom mic
+    this.upperBody.add(this.headPivot);
+
+    // --- Unified Shoulder-Chest Aim Pivot (weapon + BOTH arms pitch together rigidly!) ---
+    this.aimPivot.position.set(0.06, 0.50, -0.02);
+    this.aimPivot.rotation.y = -0.18;
+    this.upperBody.add(this.aimPivot);
+
+    // Shouldered cleanly into right shoulder pocket (buttpad seats against shoulder!)
+    this.weaponSocket.position.set(0.16, 0.01, -0.24);
+    this.aimPivot.add(this.weaponSocket);
+
+    const wMats = createWeaponMaterials();
+    this.ownMaterials.push(...wMats.list);
+    this.gunModels = {
+      carbine: buildDetailedWeapon('carbine', wMats.mats, false),
+      smg: buildDetailedWeapon('smg', wMats.mats, false),
+      shotgun: buildDetailedWeapon('shotgun', wMats.mats, false),
+      sniper: buildDetailedWeapon('sniper', wMats.mats, false),
+      pistol: buildDetailedWeapon('pistol', wMats.mats, false),
+    };
+    for (const [id, bw] of Object.entries(this.gunModels)) {
+      bw.group.visible = id === 'carbine';
+      this.ownGeos.push(...bw.geos);
+      this.weaponSocket.add(bw.group);
+    }
+
+    const addLimbSegment = (parent: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3, thick: number, mat: THREE.Material) => {
+      const dir = new THREE.Vector3().subVectors(b, a);
+      const len = dir.length();
+      const geo = this.trackGeo(new THREE.BoxGeometry(thick, thick, len));
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.copy(a).addScaledVector(dir, 0.5);
+      mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.normalize());
+      parent.add(mesh);
+      return mesh;
+    };
+
+    // RIGHT arm: shoulder -> bent elbow down-out -> hand squarely on pistol grip
+    const rShoulder = new THREE.Vector3(0.24, 0.04, 0.04);
+    const rElbow = new THREE.Vector3(0.27, -0.17, -0.09);
+    const rHand = new THREE.Vector3(0.16, -0.06, -0.23);
+    addLimbSegment(this.aimPivot, rShoulder, rElbow, 0.135, suitMat);
+    addLimbSegment(this.aimPivot, rElbow, rHand, 0.118, suitDark);
+    box(this.aimPivot, 0.09, 0.09, 0.10, padMat, rHand.x, rHand.y, rHand.z);
+    box(this.aimPivot, 0.13, 0.08, 0.09, padMat, rElbow.x, rElbow.y, rElbow.z);
+
+    // LEFT arm: shoulder -> bent elbow across chest -> hand cradling under handguard!
+    const lShoulder = new THREE.Vector3(-0.30, 0.03, 0.00);
+    const lElbow = new THREE.Vector3(-0.18, -0.16, -0.26);
+    const lHand = new THREE.Vector3(0.15, -0.02, -0.52);
+    addLimbSegment(this.aimPivot, lShoulder, lElbow, 0.135, suitMat);
+    addLimbSegment(this.aimPivot, lElbow, lHand, 0.118, suitDark);
+    box(this.aimPivot, 0.095, 0.085, 0.105, padMat, lHand.x, lHand.y, lHand.z);
+    box(this.aimPivot, 0.13, 0.08, 0.09, padMat, lElbow.x, lElbow.y, lElbow.z);
+
+    // Overhead team marker (hidden behind walls via depthTest + explicit LOS check in engine)
+    const mk = makeMarkerSprite(team, name, this.accentHex, this.isFfa);
+    this.marker = mk.sprite;
+    this.markerTex = mk.tex;
+    this.markerMat = mk.mat;
+    this.group.add(this.marker);
+  }
+
+  private trackMat<T extends THREE.Material>(m: T): T {
+    this.ownMaterials.push(m);
+    return m;
+  }
+  private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
+    this.ownGeos.push(g);
+    return g;
+  }
+
+  getMuzzleWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
+    const bw = this.gunModels[this.currentWeapon];
+    out.copy(bw.muzzleLocal);
+    this.weaponSocket.localToWorld(out);
+    return out;
+  }
+
+  updateName(name: string): void {
+    if (name === this.currentName) return;
+    this.currentName = name;
+    this.group.remove(this.marker);
+    this.markerTex.dispose();
+    this.markerMat.dispose();
+    const mk = makeMarkerSprite(this.team, name, this.accentHex, this.isFfa);
+    (this as { marker: THREE.Sprite }).marker = mk.sprite;
+    this.markerTex = mk.tex;
+    this.markerMat = mk.mat;
+    this.group.add(this.marker);
+  }
+
+  update(
+    dt: number,
+    speed: number,
+    pitch: number,
+    alive: boolean,
+    crouching: boolean,
+    grounded: boolean,
+    isProtected: boolean,
+    reloading: boolean,
+    firing: boolean,
+    weaponId: WeaponId,
+    markerVisible: boolean,
+    shadowOffsetY = 0
+  ): void {
+    this.currentWeapon = weaponId;
+    this.marker.visible = alive && markerVisible;
+    // Keep blob shadow anchored on the ground/support surface directly below the player while jumping
+    const heightAboveGround = Math.max(0, -shadowOffsetY);
+    this.blobShadow.position.y = shadowOffsetY + 0.02;
+    const shadowScale = Math.max(0.45, 1 - heightAboveGround * 0.22);
+    this.blobShadow.scale.set(shadowScale, 1, shadowScale);
+    (this.blobShadow.material as THREE.MeshBasicMaterial).opacity = Math.max(0.08, 0.30 - heightAboveGround * 0.08);
+    this.shieldMesh.visible = alive && isProtected;
+    if (this.shieldMesh.visible) {
+      this.shieldMesh.rotation.y += dt * 1.6;
+      this.shieldMesh.scale.y = crouching ? 0.68 : 1.0;
+      this.shieldMesh.position.y = crouching ? 0.65 : 0.96;
+      const sm = this.shieldMesh.material as THREE.MeshBasicMaterial;
+      sm.opacity = 0.20 + Math.sin(performance.now() * 0.01) * 0.08;
+    }
+
+    for (const [id, bw] of Object.entries(this.gunModels)) {
+      bw.group.visible = id === weaponId;
+    }
+
+    if (!alive) {
+      this.group.visible = true;
+      this.upperBody.rotation.x = THREE.MathUtils.lerp(this.upperBody.rotation.x, -1.42, Math.min(1, dt * 10));
+      this.upperBody.position.y = THREE.MathUtils.lerp(this.upperBody.position.y, 0.22, Math.min(1, dt * 10));
+      this.leftLeg.rotation.x = 0.22;
+      this.rightLeg.rotation.x = -0.25;
+      this.leftKnee.rotation.x = 0.2;
+      this.rightKnee.rotation.x = 0.15;
+      return;
+    }
+
+    const targetHipY = crouching ? 0.38 : 0.80;
+    const blend = Math.min(1, dt * 14);
+    this.upperBody.position.y = THREE.MathUtils.lerp(this.upperBody.position.y, targetHipY, blend);
+    this.upperBody.rotation.x = THREE.MathUtils.lerp(this.upperBody.rotation.x, crouching ? -0.26 : 0, blend);
+    this.headPivot.position.y = THREE.MathUtils.lerp(this.headPivot.position.y, crouching ? 0.57 : 0.68, blend);
+    this.aimPivot.position.y = THREE.MathUtils.lerp(this.aimPivot.position.y, crouching ? 0.42 : 0.50, blend);
+    this.leftLeg.position.y = THREE.MathUtils.lerp(this.leftLeg.position.y, targetHipY, blend);
+    this.rightLeg.position.y = THREE.MathUtils.lerp(this.rightLeg.position.y, targetHipY, blend);
+    this.marker.position.y = crouching ? 1.66 : 2.28;
+
+    // Articulated leg animations: airborne jump tuck / crouch kneel (matches 1.28m hitbox!) / walk-sprint cycle
+    if (!grounded) {
+      this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 0.48, blend);
+      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -0.78, blend);
+      this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.28, blend);
+      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -0.52, blend);
+    } else if (crouching) {
+      this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 1.42, blend);
+      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -2.20, blend);
+      this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.18, blend);
+      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -1.39, blend);
+    } else if (speed > 0.3) {
+      this.walkPhase += dt * (4.8 + speed * 1.15);
+      const amp = Math.min(0.65, speed * 0.082);
+      const lSwing = Math.sin(this.walkPhase) * amp;
+      const rSwing = -lSwing;
+      this.leftLeg.rotation.x = lSwing;
+      this.rightLeg.rotation.x = rSwing;
+      this.leftKnee.rotation.x = -Math.max(0, -lSwing) * 0.72;
+      this.rightKnee.rotation.x = -Math.max(0, -rSwing) * 0.72;
+    } else {
+      this.leftLeg.rotation.x *= 0.85;
+      this.rightLeg.rotation.x *= 0.85;
+      this.leftKnee.rotation.x *= 0.85;
+      this.rightKnee.rotation.x *= 0.85;
+    }
+
+    if (firing) this.recoilKick = 0.085;
+    else this.recoilKick = Math.max(0, this.recoilKick - dt * 0.55);
+
+    const clampedPitch = Math.max(-0.9, Math.min(0.9, pitch));
+    const crouchPitchComp = crouching ? 0.26 : 0;
+    this.headPivot.rotation.x = THREE.MathUtils.lerp(
+      this.headPivot.rotation.x,
+      clampedPitch * 0.55 + crouchPitchComp,
+      blend
+    );
+    const reloadTiltX = reloading ? -0.35 : 0;
+    const reloadTiltZ = reloading ? 0.32 : 0;
+    this.aimPivot.rotation.x = THREE.MathUtils.lerp(
+      this.aimPivot.rotation.x,
+      clampedPitch + crouchPitchComp + reloadTiltX + this.recoilKick,
+      Math.min(1, dt * 18)
+    );
+    this.aimPivot.rotation.z = THREE.MathUtils.lerp(this.aimPivot.rotation.z, reloadTiltZ, Math.min(1, dt * 12));
+    this.weaponSocket.position.z = -0.24 + this.recoilKick * 0.45;
+  }
+
+  dispose(): void {
+    this.markerTex.dispose();
+    this.markerMat.dispose();
+    for (const t of this.ownTextures) t.dispose();
+    for (const g of this.ownGeos) g.dispose();
+    for (const m of this.ownMaterials) m.dispose();
+  }
+}
