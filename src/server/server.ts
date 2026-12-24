@@ -69,6 +69,9 @@ export function createRushpointServer(options: ServerOptions) {
     res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    if (mode === 'online') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' data: blob:; font-src 'self'; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
@@ -254,6 +257,9 @@ export function createRushpointServer(options: ServerOptions) {
         session.room = null;
         session.playerId = 0;
         room.handleDisconnect(pid, explicitLeave);
+        if (explicitLeave) {
+          roomManager.pruneRoomIfReady(room.code);
+        }
       }
     };
 

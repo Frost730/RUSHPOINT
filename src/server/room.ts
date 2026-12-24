@@ -237,6 +237,7 @@ export class GameRoom {
   createdAt = Date.now();
   lastActivityAt = Date.now();
   emptySince: number | null = null;
+  readyToCleanup = false;
   resultSent = false;
   tickCount = 0;
 
@@ -511,6 +512,7 @@ export class GameRoom {
       this.ownerId = id;
     }
     this.emptySince = null;
+    this.readyToCleanup = false;
     this.notice = undefined;
 
     this.sendToPlayer(p, {
@@ -712,7 +714,10 @@ export class GameRoom {
       this.ownerId = nextOwner ? nextOwner.id : 0;
     }
 
-    if (this.players.size === 0) return;
+    if (this.players.size === 0) {
+      this.readyToCleanup = true;
+      return;
+    }
 
     if (this.phase === 'loading' || this.phase === 'countdown') {
       this.resetAllReady();
@@ -1357,7 +1362,10 @@ export class GameRoom {
       const p = this.players.get(pid);
       if (p) this.removePlayerPermanently(pid, `${p.name} timed out.`);
     }
-    if (this.players.size === 0) return;
+    if (this.players.size === 0) {
+      this.readyToCleanup = true;
+      return;
+    }
 
     if (this.phase === 'loading') {
       this.loadingTimerSec -= dt;
@@ -2105,6 +2113,9 @@ export class GameRoom {
   }
 
   shouldCleanup(now: number): boolean {
+    if (this.readyToCleanup && this.players.size === 0) {
+      return true;
+    }
     if (this.emptySince && now - this.emptySince >= EMPTY_ROOM_CLEANUP_SEC * 1000) {
       return true;
     }
@@ -2203,6 +2214,13 @@ export class RoomManager {
     const res = room.reconnectPlayer(ws, token);
     if (!res.ok) return res;
     return { ok: true, room, player: res.player };
+  }
+
+  pruneRoomIfReady(code: string): void {
+    const room = this.rooms.get(code);
+    if (room && room.shouldCleanup(Date.now())) {
+      this.rooms.delete(code);
+    }
   }
 
   tickAll(): void {
