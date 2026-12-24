@@ -116,6 +116,8 @@ class RushpointApp {
   private lastCountdownShown = 0;
   private attemptedAutoReconnect = false;
   private menuBusy = false;
+  private readonly bootStartedAt = performance.now();
+  private bootSplashDismissed = false;
   // Dirty-checking cache avoids rebuilding HUD DOM every animation frame
   private hudCache = {
     scoreC: '', scoreA: '', scoreCLbl: '', scoreALbl: '',
@@ -220,9 +222,13 @@ class RushpointApp {
         },
       });
     } catch (err) {
+      this.dismissBootSplash(true);
       this.renderWebGlError(String(err));
       return;
     }
+
+    // Safety fallback so the animated boot splash never lingers if initialization stalls
+    window.setTimeout(() => this.dismissBootSplash(false), 3800);
 
     // Generate real map preview thumbnails one-per-frame so startup never blocks input!
     let thumbIdx = 0;
@@ -421,6 +427,7 @@ class RushpointApp {
       this.serverInfoLoaded = true;
       this.renderModeBadge();
       this.renderScreen();
+      this.dismissBootSplash(false);
       return;
     }
     try {
@@ -434,6 +441,7 @@ class RushpointApp {
     }
     this.renderModeBadge();
     this.renderScreen();
+    this.dismissBootSplash(false);
 
     // Auto-reconnect if we have a valid stored session for this exact server mode
     if (!this.attemptedAutoReconnect) {
@@ -778,6 +786,23 @@ class RushpointApp {
         return;
       }
     }
+  }
+
+  private dismissBootSplash(immediate: boolean): void {
+    if (this.bootSplashDismissed) return;
+    const el = document.getElementById('boot-splash');
+    if (!el) {
+      this.bootSplashDismissed = true;
+      return;
+    }
+    const minMs = immediate ? 0 : this.isAndroidApp ? 1750 : 280;
+    const elapsed = performance.now() - this.bootStartedAt;
+    const wait = Math.max(0, minMs - elapsed);
+    this.bootSplashDismissed = true;
+    window.setTimeout(() => {
+      el.classList.add('is-leaving');
+      window.setTimeout(() => el.remove(), 480);
+    }, wait);
   }
 
   private handleAndroidBack(): void {

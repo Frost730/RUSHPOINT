@@ -2,9 +2,11 @@ package com.rushpoint.game;
 
 import android.os.Bundle;
 import android.view.WindowManager;
+import android.view.animation.AccelerateInterpolator;
 
 import androidx.activity.EdgeToEdge;
 import androidx.activity.OnBackPressedCallback;
+import androidx.core.splashscreen.SplashScreen;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
@@ -15,6 +17,20 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
+        // Smooth cross-fade from Android OS splash into the matching #0E2238 animated HTML boot splash
+        splashScreen.setOnExitAnimationListener(splashViewProvider -> {
+            splashViewProvider.getView()
+                .animate()
+                .alpha(0f)
+                .scaleX(1.06f)
+                .scaleY(1.06f)
+                .setDuration(280L)
+                .setInterpolator(new AccelerateInterpolator())
+                .withEndAction(splashViewProvider::remove)
+                .start();
+        });
+
         registerPlugin(RushpointHostPlugin.class);
         super.onCreate(savedInstanceState);
         EdgeToEdge.enable(this);

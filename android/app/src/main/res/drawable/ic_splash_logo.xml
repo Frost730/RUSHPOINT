@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="288"
+    android:viewportHeight="288">
+    <!-- Outer subtle navy backing ring inside Android 12+ splash safe circle -->
+    <path
+        android:fillColor="#0E2238"
+        android:pathData="M144,64a80,80 0 1,0 0,160a80,80 0 1,0 0,-160z" />
+    <!-- Subtle faint outer reticle arc -->
+    <path
+        android:strokeColor="#3322B8CF"
+        android:strokeWidth="2.5"
+        android:fillColor="#00000000"
+        android:pathData="M144,72a72,72 0 1,0 0,144a72,72 0 1,0 0,-144z" />
+    <!-- RUSHPOINT orange delta chevron (right facet) -->
+    <path
+        android:fillColor="#F26419"
+        android:pathData="M144,96L194,186L94,186Z" />
+    <!-- Lit left bevel facet -->
+    <path
+        android:fillColor="#FF8A42"
+        android:pathData="M144,96L144,186L94,186Z" />
+    <!-- Tactical bottom cutout -->
+    <path
+        android:fillColor="#0E2238"
+        android:pathData="M144,169L163,187L125,187Z" />
+    <!-- Ivory optic ring -->
+    <path
+        android:fillColor="#F7F3E8"
+        android:pathData="M144,128a22,22 0 1,0 0,44a22,22 0 1,0 0,-44z" />
+    <!-- Inner aperture -->
+    <path
+        android:fillColor="#0E2238"
+        android:pathData="M144,139.5a10.5,10.5 0 1,0 0,21a10.5,10.5 0 1,0 0,-21z" />
+    <!-- Crosshair notches -->
+    <path
+        android:strokeColor="#0E2238"
+        android:strokeWidth="3.2"
+        android:pathData="M144,123L144,136M144,164L144,177M119,150L132,150M156,150L169,150" />
+    <!-- Cyan reticle pinpoint -->
+    <path
+        android:fillColor="#22B8CF"
+        android:pathData="M144,145.8a4.2,4.2 0 1,0 0,8.4a4.2,4.2 0 1,0 0,-8.4z" />
+</vector>
