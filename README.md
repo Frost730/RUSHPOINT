@@ -4,13 +4,13 @@ An original low-poly 3D coastal first-person shooter built for fast matches with
 
 - **Maps:**
   - *Compact / mid-size:* `Net Yard` (46 × 36 m fishing port), `Monsoon Market` (54 × 42 m coastal bazaar), `Relay Ridge` (64 × 48 m hill station)
-  - *Dust2-scale three-lane:* `Saltport Yard` (78 × 58 m port town), `Saffron Kasbah` (80 × 60 m desert fortress), `Drydock Six` (82 × 62 m industrial terminal)
+  - *Large three-lane:* `Saltport Yard` (78 × 58 m port town), `Saffron Kasbah` (80 × 60 m desert fortress), `Drydock Six` (82 × 62 m industrial terminal)
 - **Modes:**
   - **Team Deathmatch (TDM):** `1v1` (first to 10), `2v2` (20), `3v3` (30), `4v4` (40) with optional host-only **Friendly Fire** toggle
-  - **Free-For-All (FFA):** `2–8` players, first to 20 kills, open arena gates, 8 distinct high-contrast player colors, verified safe random spawns/respawns
+  - **Free-For-All (FFA):** `2–8` players, first to 20 kills, open arena gates, 8 distinct high-contrast player colors, verified safe random spawns/respawns, and optional host-only **Random Weapons** toggle (rolls a new primary on spawn and every respawn, previewing the exact next gun during the respawn countdown)
   - 6:00 match clock, 60 s Sudden Death on ties, `1.5 s` spawn protection (drops immediately when firing)
 - **Loadouts:** Harbor Carbine (25 dmg / 600 RPM / 30), Skiff SMG (18 dmg / 800 RPM / 32), Breach Pump Shotgun (8×13 dmg / 6 shells / 850 ms pump), Tidebolt SR Sniper (78 body / 156 HS / 1.30 s bolt / 5), plus Signal Pistol (22 dmg / 12)
-- **Tech Stack:** TypeScript, Vite, Three.js (WebGL2), HTML/CSS, Node.js 24, Express 5, `ws`, bundled local fonts & QR generator (zero external CDNs or network requests during play)
+- **Tech Stack:** TypeScript, Vite, Three.js (WebGL2), HTML/CSS, Node.js 24, Express 5, `ws`, bundled local fonts, offline CC0 weapon audio ([`public/audio/CREDITS.txt`](./public/audio/CREDITS.txt)), and QR generator (zero external CDNs or network requests during play)
 
 ---
 
@@ -51,7 +51,7 @@ Invites and QR codes **always** use the selected private IPv4 address (never `lo
 
 ### Windows Defender Firewall (Trusted Private Network)
 
-When Windows asks whether to allow `Node.js JavaScript Runtime`, allow it **only** on **Private networks** (your home Wi-Fi or Ethernet)—keep **Public networks** unchecked.
+When Windows asks whether to allow `Node.js JavaScript Runtime`, allow it **only** on **Private networks** (your home Wi-Fi or Ethernet)—keep **Public networks** unchecked. Do **not** port-forward TCP `3000` on your home router; use the hosted Render Online mode for internet play instead.
 
 To verify or add a rule manually (elevated PowerShell):
 
@@ -134,7 +134,7 @@ The repository includes a ready-to-deploy [`render.yaml`](./render.yaml) configu
 | `npm run lan` | Starts compiled server in offline LAN mode with IPv4 discovery |
 | `npm run typecheck` | Runs strict TypeScript checks across client, server, and tests |
 | `npm test` | Runs 84 unit tests (6 maps, sightlines, BFS paths, one-way traps, ramps, gates, anti-clip, hitboxes, FFA safe spawns, balanced weapons, validation) |
-| `npm run test:multiplayer` | Runs real production WS protocol suite across all 24 TDM combos, friendly fire, spawn protection, FFA (2–8), and edge cases |
+| `npm run test:multiplayer` | Runs real production WS protocol suite across all 24 TDM combos, friendly fire, spawn protection, FFA (2–8), FFA random weapons, and edge cases |
 | `npm run test:browser` | Runs Playwright verification across desktop & phone touch viewports (external internet blocked) |
 | `npm run profile:4v4` | Runs 10-minute 8-player 4v4 soak profile + 60 s latency/jitter pass |
 
@@ -152,6 +152,8 @@ tests/
   multiplayer/   # Real WS tests across all 24 combos, reconnect, simultaneous hits, restarts
   browser/       # Dual-context Playwright LAN invite, screenshot & multi-touch verification
   profile/       # 10-minute 4v4 soak & latency/jitter telemetry profiler
+public/
+  audio/         # Offline CC0 weapon firing & reload clips (see CREDITS.txt)
 scripts/
   dev.mjs        # Local development runner
 Start-LAN.cmd    # Offline Windows launcher (safe with spaces in folder path)
