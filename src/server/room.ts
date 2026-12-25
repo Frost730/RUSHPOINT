@@ -2082,8 +2082,12 @@ export class GameRoom {
         reloadPct,
         qPos(p.move.vy),
       ];
-      if (p.id === recipientId && !p.alive && p.nextRandomPrimary && this.isRandomWeaponsActive()) {
-        tuple.push(WEAPON_INDEX[p.nextRandomPrimary]);
+      if (p.id === recipientId) {
+        const nextIdx =
+          !p.alive && p.nextRandomPrimary && this.isRandomWeaponsActive()
+            ? WEAPON_INDEX[p.nextRandomPrimary]
+            : -1;
+        tuple.push(nextIdx, qPos(p.move.vx), qPos(p.move.vz));
       }
       tuples.push(tuple);
     }

@@ -449,6 +449,59 @@ describe('Shared movement physics', () => {
       }
     }
   });
+
+  it('stops crisply on release and preserves forward slide in tight opposing-wall lanes', () => {
+    const emptyMap = {
+      def: {
+        ...MAP_LIST[0],
+        bounds: { minX: -20, maxX: 20, minZ: -20, maxZ: 20 },
+        spawns: [],
+        boxes: [],
+        ramps: [],
+      },
+      teamSize: 1 as TeamSize,
+      solidBoxes: [],
+      sightBoxes: [],
+      ramps: [],
+      rampTris: [],
+    };
+
+    // 1. Crisp stopping friction: sprinting at 8.6 m/s stops within ~0.35 s (11 ticks)
+    const p: MoveState = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: -8.6, grounded: true, crouching: false, sprinting: true };
+    for (let i = 0; i < 11; i++) {
+      stepPlayerMovement(emptyMap, p, { mx: 0, mz: 0, yaw: 0, jumpPressed: false, sprintHeld: false, crouchHeld: false, adsHeld: false }, SERVER_DT);
+    }
+    assert.ok(Math.hypot(p.vx, p.vz) < 0.05, `Expected crisp sprint stop within ~0.37s, got speed=${Math.hypot(p.vx, p.vz).toFixed(2)}`);
+
+    // 2. Narrow corridor (0.76m gap, exact player diameter) with opposing walls: forward velocity stays strong!
+    const laneMap = {
+      ...emptyMap,
+      solidBoxes: [
+        { minX: -2.38, maxX: -0.38, minY: 0, maxY: 3, minZ: -10, maxZ: 10 },
+        { minX: 0.38, maxX: 2.38, minY: 0, maxY: 3, minZ: -10, maxZ: 10 },
+      ],
+    };
+    const runner: MoveState = { x: 0, y: 0, z: 5, vx: 1.5, vy: 0, vz: -8.0, grounded: true, crouching: false, sprinting: true };
+    for (let i = 0; i < 6; i++) {
+      stepPlayerMovement(laneMap, runner, { mx: 0, mz: 1, yaw: 0, jumpPressed: false, sprintHeld: true, crouchHeld: false, adsHeld: false }, SERVER_DT);
+    }
+    assert.ok(runner.vz < -7.0, `Expected forward corridor speed preserved, got vz=${runner.vz.toFixed(2)}`);
+    assert.ok(Math.abs(runner.x) < 0.05, `Expected player centered in lane, got x=${runner.x.toFixed(2)}`);
+
+    // 3. Overhead floating ramp blocks upward jump head clipping
+    const overheadMap = {
+      ...emptyMap,
+      ramps: [
+        { id: 'over', x: 0, z: 0, w: 4, d: 6, yLow: 2.2, yHigh: 3.0, dir: '+z' as const, mat: 'metal' as const },
+      ],
+    };
+    const jumper: MoveState = { x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, grounded: true, crouching: false, sprinting: false };
+    stepPlayerMovement(overheadMap, jumper, { mx: 0, mz: 0, yaw: 0, jumpPressed: true, sprintHeld: false, crouchHeld: false, adsHeld: false }, SERVER_DT);
+    for (let i = 0; i < 15; i++) {
+      stepPlayerMovement(overheadMap, jumper, { mx: 0, mz: 0, yaw: 0, jumpPressed: false, sprintHeld: false, crouchHeld: false, adsHeld: false }, SERVER_DT);
+      assert.ok(jumper.y + PLAYER_HEIGHT <= 2.6 - 0.17, `Jumper clipped through overhead ramp underside: headY=${(jumper.y + PLAYER_HEIGHT).toFixed(2)}`);
+    }
+  });
 });
 
 describe('Weapons and protocol validation', () => {

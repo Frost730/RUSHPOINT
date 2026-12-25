@@ -392,10 +392,19 @@ export class RemotePlayerModel {
       this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.28, blend);
       this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -0.52, blend);
     } else if (crouching) {
-      this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 1.42, blend);
-      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -2.20, blend);
-      this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.18, blend);
-      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -1.39, blend);
+      if (speed > 0.3) {
+        this.walkPhase += dt * (4.4 + speed * 1.15);
+        const shuffle = Math.sin(this.walkPhase) * 0.18;
+        this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 1.42 + shuffle, blend);
+        this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -2.20 - Math.abs(shuffle) * 0.4, blend);
+        this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.18 - shuffle, blend);
+        this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -1.39 + shuffle * 0.4, blend);
+      } else {
+        this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 1.42, blend);
+        this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -2.20, blend);
+        this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.18, blend);
+        this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -1.39, blend);
+      }
     } else if (speed > 0.3) {
       this.walkPhase += dt * (4.8 + speed * 1.15);
       const amp = Math.min(0.65, speed * 0.082);
@@ -406,10 +415,11 @@ export class RemotePlayerModel {
       this.leftKnee.rotation.x = -Math.max(0, -lSwing) * 0.72;
       this.rightKnee.rotation.x = -Math.max(0, -rSwing) * 0.72;
     } else {
-      this.leftLeg.rotation.x *= 0.85;
-      this.rightLeg.rotation.x *= 0.85;
-      this.leftKnee.rotation.x *= 0.85;
-      this.rightKnee.rotation.x *= 0.85;
+      const idleDecay = Math.exp(-12 * dt);
+      this.leftLeg.rotation.x *= idleDecay;
+      this.rightLeg.rotation.x *= idleDecay;
+      this.leftKnee.rotation.x *= idleDecay;
+      this.rightKnee.rotation.x *= idleDecay;
     }
 
     if (firing) this.recoilKick = 0.085;

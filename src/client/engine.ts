@@ -82,6 +82,7 @@ interface RemoteActor {
   stepAccum: number;
   lastX: number;
   lastZ: number;
+  smoothSpeed: number;
   wasReloading: boolean;
 }
 
@@ -182,6 +183,10 @@ export class GameEngine {
   private prevSelfZ = 0;
   private selfCoyoteTimer = 0;
   private selfJumpBufferTimer = 0;
+  private selfFireSprintTimer = 0;
+  private selfPredictReloadTimer = 0;
+  private smoothEyeHeight = 1.58;
+  private lastCamFootY = 0;
   private selfHp = 100;
   private selfAlive = true;
   private selfAmmo = 30;
@@ -604,6 +609,7 @@ export class GameEngine {
             stepAccum: 0,
             lastX: 0,
             lastZ: 0,
+            smoothSpeed: 0,
             wasReloading: false,
           });
         }
@@ -726,6 +732,8 @@ export class GameEngine {
           const reloadPct = tuple[17];
           const vy = tuple.length > 18 ? uqPos(tuple[18]) : this.selfMove.vy;
           const nextPrimaryIdx = tuple.length > 19 ? (tuple[19] ?? -1) : -1;
+          const authVx = tuple.length > 20 && tuple[20] !== undefined ? uqPos(tuple[20]) : this.selfMove.vx;
+          const authVz = tuple.length > 21 && tuple[21] !== undefined ? uqPos(tuple[21]) : this.selfMove.vz;
 
       const alive = (flags & PF_ALIVE) !== 0;
       const weaponId = INDEX_TO_WEAPON[wepIdx] ?? 'carbine';
@@ -787,17 +795,21 @@ export class GameEngine {
           this.selfMove.grounded = (flags & PF_GROUNDED) !== 0;
           this.selfCoyoteTimer = 0.1;
           this.selfJumpBufferTimer = 0;
+          this.selfFireSprintTimer = 0;
+          this.selfPredictReloadTimer = 0;
+          this.smoothEyeHeight = getEyeHeight(this.selfMove.crouching);
+          this.lastCamFootY = y;
           this.input.slot = 0; // Sync weapon slot back to newly assigned primary on respawn!
           this.input.setOrientation(yaw, pitch);
           this.pendingMoves = [];
           this.viewmodel.root.visible = this.inMatchMode;
         } else {
-          // Exact client-side prediction reconciliation (sync server vy to stop jump rubberbanding!)
+          // Exact client-side prediction reconciliation (sync server vx, vy, vz & crouching!)
           const authState: MoveState = {
             x, y, z,
-            vx: this.selfMove.vx,
+            vx: authVx,
             vy,
-            vz: this.selfMove.vz,
+            vz: authVz,
             grounded: (flags & PF_GROUNDED) !== 0,
             crouching: (flags & PF_CROUCH) !== 0,
             sprinting: (flags & PF_SPRINT) !== 0,
@@ -832,11 +844,16 @@ export class GameEngine {
             this.prevSelfX = authState.x;
             this.prevSelfY = authState.y;
             this.prevSelfZ = authState.z;
+            this.selfMove.vx = authState.vx;
             this.selfMove.vy = authState.vy;
+            this.selfMove.vz = authState.vz;
+            this.lastCamFootY = authState.y;
           } else {
             if (errXZ > 0.08) {
               this.selfMove.x = THREE.MathUtils.lerp(this.selfMove.x, authState.x, 0.35);
               this.selfMove.z = THREE.MathUtils.lerp(this.selfMove.z, authState.z, 0.35);
+              this.selfMove.vx = THREE.MathUtils.lerp(this.selfMove.vx, authState.vx, 0.35);
+              this.selfMove.vz = THREE.MathUtils.lerp(this.selfMove.vz, authState.vz, 0.35);
             }
             if (errY > 0.14) {
               this.selfMove.y = THREE.MathUtils.lerp(this.selfMove.y, authState.y, 0.28);
@@ -844,6 +861,8 @@ export class GameEngine {
             }
           }
           this.selfMove.grounded = authState.grounded;
+          this.selfMove.crouching = authState.crouching;
+          this.selfMove.sprinting = authState.sprinting;
           if (this.inMatchMode && this.selfAlive) this.viewmodel.root.visible = true;
         }
         // Sync initial camera facing on countdown start
@@ -855,6 +874,8 @@ export class GameEngine {
           this.prevSelfX = x;
           this.prevSelfY = y;
           this.prevSelfZ = z;
+          this.lastCamFootY = y;
+          this.smoothEyeHeight = getEyeHeight(this.selfMove.crouching);
         }
       } else {
         let actor = this.actors.get(id);
@@ -867,7 +888,7 @@ export class GameEngine {
           const isFfa = this.gameMode === 'ffa';
           const model = new RemotePlayerModel(team, name, wantHex, wantSuitHex, isFfa);
           this.scene.add(model.group);
-          actor = { id, name, team, colorHex: wantHex, model, samples: [], stepAccum: 0, lastX: x, lastZ: z, wasReloading: false };
+          actor = { id, name, team, colorHex: wantHex, model, samples: [], stepAccum: 0, lastX: x, lastZ: z, smoothSpeed: 0, wasReloading: false };
           this.actors.set(id, actor);
         }
         actor.samples.push({
@@ -1245,6 +1266,16 @@ export class GameEngine {
         }
 
         const seq = ++this.inputSeq;
+        if (sampledNow.rEdge > this.lastReloadEdgeSent && this.selfAmmo < this.selfMaxAmmo) {
+          this.selfPredictReloadTimer = 0.16;
+        }
+        if (sampledNow.fEdge > this.lastFireEdgeSent) {
+          this.selfFireSprintTimer = 0.09; // match server firingFlashTimer so sprint cancellation stays in sync
+        }
+        const fireBlockSprint = (sampledNow.flags & INPUT_FIRE) !== 0 || this.selfFireSprintTimer > 0;
+        const reloadPredict = this.selfReloading || this.selfPredictReloadTimer > 0;
+        if (this.selfFireSprintTimer > 0) this.selfFireSprintTimer = Math.max(0, this.selfFireSprintTimer - SERVER_DT);
+        if (this.selfPredictReloadTimer > 0) this.selfPredictReloadTimer = Math.max(0, this.selfPredictReloadTimer - SERVER_DT);
         this.lastReloadEdgeSent = sampledNow.rEdge;
         this.lastFireEdgeSent = sampledNow.fEdge;
 
@@ -1273,8 +1304,8 @@ export class GameEngine {
           sprint: (sampledNow.flags & INPUT_SPRINT) !== 0,
           crouch: (sampledNow.flags & INPUT_CROUCH) !== 0,
           ads: (sampledNow.flags & INPUT_ADS) !== 0,
-          fire: (sampledNow.flags & INPUT_FIRE) !== 0,
-          reloading: this.selfReloading,
+          fire: fireBlockSprint,
+          reloading: reloadPredict,
           speedMult: wStats.moveSpeedMult,
         });
         if (this.pendingMoves.length > 30) this.pendingMoves.shift();
@@ -1290,8 +1321,8 @@ export class GameEngine {
             sprintHeld: (sampledNow.flags & INPUT_SPRINT) !== 0,
             crouchHeld: (sampledNow.flags & INPUT_CROUCH) !== 0,
             adsHeld: (sampledNow.flags & INPUT_ADS) !== 0,
-            fireHeld: (sampledNow.flags & INPUT_FIRE) !== 0,
-            reloading: this.selfReloading,
+            fireHeld: fireBlockSprint,
+            reloading: reloadPredict,
             speedMult: wStats.moveSpeedMult,
           },
           SERVER_DT
@@ -1300,6 +1331,10 @@ export class GameEngine {
 
       // Send immediate fire/reload edge packet without consuming or skipping the pending jump tick!
       if (sampledNow.fEdge > this.lastFireEdgeSent || sampledNow.rEdge > this.lastReloadEdgeSent) {
+        if (sampledNow.fEdge > this.lastFireEdgeSent) this.selfFireSprintTimer = 0.09;
+        if (sampledNow.rEdge > this.lastReloadEdgeSent && this.selfAmmo < this.selfMaxAmmo) {
+          this.selfPredictReloadTimer = 0.16;
+        }
         this.lastFireEdgeSent = sampledNow.fEdge;
         this.lastReloadEdgeSent = sampledNow.rEdge;
         const seq = ++this.inputSeq;
@@ -1330,8 +1365,13 @@ export class GameEngine {
     this.currentRecoilPitch = Math.max(0, this.currentRecoilPitch - dt * 0.25);
 
     // Update FPS camera position with smooth 30 Hz -> 60/120+ Hz visual interpolation!
+    const isFiringForFov = (sampledNow.flags & INPUT_FIRE) !== 0 || this.selfFireSprintTimer > 0;
     const isAds = (sampledNow.flags & INPUT_ADS) !== 0 && this.selfAlive && !this.selfReloading;
-    const targetFov = isAds ? settings.fov * WEAPONS[this.selfWeapon].adsFovMult : settings.fov;
+    const sprintFovKick =
+      !settings.reducedMotion && this.selfAlive && this.selfMove.sprinting && !isAds && !this.selfReloading && !isFiringForFov
+        ? 4.0
+        : 0;
+    const targetFov = isAds ? settings.fov * WEAPONS[this.selfWeapon].adsFovMult : settings.fov + sprintFovKick;
     this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 14));
     this.camera.updateProjectionMatrix();
 
@@ -1339,7 +1379,16 @@ export class GameEngine {
     const renX = THREE.MathUtils.lerp(this.prevSelfX, this.selfMove.x, alpha);
     const renY = THREE.MathUtils.lerp(this.prevSelfY, this.selfMove.y, alpha);
     const renZ = THREE.MathUtils.lerp(this.prevSelfZ, this.selfMove.z, alpha);
-    const eyeY = renY + getEyeHeight(this.selfMove.crouching);
+    // Smooth rendered eye height on crouch/uncrouch AND small grounded curb/step transitions (physics height stays instant!)
+    const targetEyeHeight = getEyeHeight(this.selfMove.crouching);
+    const eyeLerp = 1 - Math.exp(-16 * dt);
+    this.smoothEyeHeight = THREE.MathUtils.lerp(this.smoothEyeHeight, targetEyeHeight, eyeLerp);
+    if (this.selfMove.grounded && Math.abs(renY - this.lastCamFootY) <= 0.55) {
+      this.lastCamFootY = THREE.MathUtils.lerp(this.lastCamFootY, renY, eyeLerp);
+    } else {
+      this.lastCamFootY = renY;
+    }
+    const eyeY = this.lastCamFootY + this.smoothEyeHeight;
     const shakeX = settings.reducedMotion ? 0 : (Math.random() - 0.5) * this.cameraShake;
     const shakeY = settings.reducedMotion ? 0 : (Math.random() - 0.5) * this.cameraShake;
 
@@ -1438,7 +1487,11 @@ export class GameEngine {
       const ipitch = teleported ? s1.pitch : THREE.MathUtils.lerp(s0.pitch, s1.pitch, t);
 
       const moveDist = Math.hypot(ix - actor.lastX, iz - actor.lastZ);
-      const speed = Math.min(12, moveDist / dt);
+      const rawSpeed = teleported ? 0 : Math.min(12, moveDist / Math.max(0.004, dt));
+      actor.smoothSpeed = teleported
+        ? 0
+        : THREE.MathUtils.lerp(actor.smoothSpeed, rawSpeed, 1 - Math.exp(-12 * dt));
+      const speed = actor.smoothSpeed;
       actor.lastX = ix;
       actor.lastZ = iz;
 

@@ -375,6 +375,11 @@ function shouldSkipBoxForFlushRamp(map: CompiledMap, x: number, z: number, footY
   return false;
 }
 
+// Preallocated scratch buffers for zero-allocation contact resolution (up to 64 contacts/substep)
+const MAX_CONTACT_NORMALS = 64;
+const SCRATCH_NX = new Float32Array(MAX_CONTACT_NORMALS);
+const SCRATCH_NZ = new Float32Array(MAX_CONTACT_NORMALS);
+
 function resolveCircleContacts(
   map: CompiledMap,
   state: MoveState,
@@ -385,7 +390,15 @@ function resolveCircleContacts(
   const bnd = map.def.bounds;
   const footY = state.y;
   const headY = footY + height;
-  const normals: Array<[number, number]> = [];
+  let normalCount = 0;
+
+  const pushNormal = (nx: number, nz: number) => {
+    if (normalCount < MAX_CONTACT_NORMALS) {
+      SCRATCH_NX[normalCount] = nx;
+      SCRATCH_NZ[normalCount] = nz;
+      normalCount++;
+    }
+  };
 
   for (let iter = 0; iter < 4; iter++) {
     let anyHit = false;
@@ -393,20 +406,20 @@ function resolveCircleContacts(
     // World bounds
     if (state.x - r < bnd.minX) {
       state.x = bnd.minX + r;
-      normals.push([1, 0]);
+      pushNormal(1, 0);
       anyHit = true;
     } else if (state.x + r > bnd.maxX) {
       state.x = bnd.maxX - r;
-      normals.push([-1, 0]);
+      pushNormal(-1, 0);
       anyHit = true;
     }
     if (state.z - r < bnd.minZ) {
       state.z = bnd.minZ + r;
-      normals.push([0, 1]);
+      pushNormal(0, 1);
       anyHit = true;
     } else if (state.z + r > bnd.maxZ) {
       state.z = bnd.maxZ - r;
-      normals.push([0, -1]);
+      pushNormal(0, -1);
       anyHit = true;
     }
 
@@ -420,7 +433,7 @@ function resolveCircleContacts(
       if (shouldSkipBoxForFlushRamp(map, state.x, state.z, footY, b)) continue;
       state.x += res.nx * res.pen;
       state.z += res.nz * res.pen;
-      normals.push([res.nx, res.nz]);
+      pushNormal(res.nx, res.nz);
       anyHit = true;
     }
 
@@ -441,7 +454,7 @@ function resolveCircleContacts(
       if (!res) continue;
       state.x += res.nx * res.pen;
       state.z += res.nz * res.pen;
-      normals.push([res.nx, res.nz]);
+      pushNormal(res.nx, res.nz);
       anyHit = true;
     }
 
@@ -454,27 +467,43 @@ function resolveCircleContacts(
   if (state.z - r < bnd.minZ) state.z = bnd.minZ + r;
   else if (state.z + r > bnd.maxZ) state.z = bnd.maxZ - r;
 
-  if (clipVel && normals.length > 0) {
-    // Source/Quake ClipVelocity with opposing-wall pinch freeze (eliminates tight-space shaking!)
+  if (clipVel && normalCount > 0) {
+    // Source/Quake ClipVelocity with directional opposing-wall pinch freeze
+    // (stops sideways wall-bouncing oscillation WITHOUT killing forward momentum down narrow lanes!)
     let pinched = false;
-    for (let i = 0; i < normals.length; i++) {
-      const [n1x, n1z] = normals[i];
-      for (let j = i + 1; j < normals.length; j++) {
-        const dotN = n1x * normals[j][0] + n1z * normals[j][1];
+    let pinchNx = 0;
+    let pinchNz = 0;
+    for (let i = 0; i < normalCount; i++) {
+      const n1x = SCRATCH_NX[i];
+      const n1z = SCRATCH_NZ[i];
+      for (let j = i + 1; j < normalCount; j++) {
+        const dotN = n1x * SCRATCH_NX[j] + n1z * SCRATCH_NZ[j];
         if (dotN < -0.7) {
           pinched = true;
+          pinchNx = n1x;
+          pinchNz = n1z;
           break;
         }
       }
       if (pinched) break;
     }
     if (pinched) {
-      // Stop oscillation cleanly when squeezed between two opposing walls
-      state.vx *= 0.2;
-      state.vz *= 0.2;
+      // Kill only the velocity component bouncing between opposing walls; preserve corridor slide!
+      const pLen = Math.hypot(pinchNx, pinchNz);
+      if (pLen > 1e-4) {
+        const ax = pinchNx / pLen;
+        const az = pinchNz / pLen;
+        const proj = state.vx * ax + state.vz * az;
+        state.vx -= ax * proj * 0.85;
+        state.vz -= az * proj * 0.85;
+      } else {
+        state.vx *= 0.2;
+        state.vz *= 0.2;
+      }
     } else {
-      for (let i = 0; i < normals.length; i++) {
-        const [nx, nz] = normals[i];
+      for (let i = 0; i < normalCount; i++) {
+        const nx = SCRATCH_NX[i];
+        const nz = SCRATCH_NZ[i];
         const into = state.vx * nx + state.vz * nz;
         if (into < 0) {
           state.vx -= nx * into;
@@ -599,17 +628,42 @@ export function stepPlayerMovement(
   state.vy -= GRAVITY * dt;
   state.y += state.vy * dt;
 
-  // Ceiling check when moving upward
+  // Ceiling check when moving upward (solid boxes + undersides of overhead ramps)
   if (state.vy > 0) {
     const r = PLAYER_RADIUS;
     const headY = state.y + height;
+    let ceilingHit = false;
     for (let i = 0; i < map.solidBoxes.length; i++) {
       const b = map.solidBoxes[i];
       if (!overlapsXZ(state.x, state.z, r, b)) continue;
       if (prevY + height <= b.minY + 0.08 && headY > b.minY) {
         state.y = b.minY - height;
         state.vy = 0;
+        ceilingHit = true;
         break;
+      }
+    }
+    if (!ceilingHit) {
+      for (let k = 0; k < map.ramps.length; k++) {
+        const ramp = map.ramps[k];
+        if (ramp.solid === false) continue;
+        const minX = ramp.x - ramp.w * 0.5;
+        const maxX = ramp.x + ramp.w * 0.5;
+        const minZ = ramp.z - ramp.d * 0.5;
+        const maxZ = ramp.z + ramp.d * 0.5;
+        if (state.x + r <= minX || state.x - r >= maxX || state.z + r <= minZ || state.z - r >= maxZ) continue;
+        const sx = Math.max(minX, Math.min(maxX, state.x));
+        const sz = Math.max(minZ, Math.min(maxZ, state.z));
+        const rh = sampleRampHeight(ramp, sx, sz);
+        // Only treat as underside ceiling if the ramp starts above player's head (floating ramp slab)
+        if (rh !== null && ramp.yLow > prevY + height * 0.5) {
+          const underY = rh - 0.18;
+          if (prevY + height <= underY + 0.08 && headY > underY) {
+            state.y = underY - height;
+            state.vy = 0;
+            break;
+          }
+        }
       }
     }
   }
