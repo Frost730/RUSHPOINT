@@ -357,12 +357,20 @@ input[type='text'] {
   min-height: 32px;
 }
 
-.lan-rooms-box {
-  margin-top: 8px;
-  padding: 7px 8px;
-  border-radius: 8px;
-  border: 1px solid var(--navy-line);
-  background: rgba(7, 19, 31, 0.58);
+.menu-layout-single {
+  grid-template-columns: minmax(280px, 420px);
+  justify-content: center;
+}
+
+.menu-side-empty {
+  display: none;
+}
+
+.lan-rooms-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 220px;
 }
 
 .lan-rooms-head {
@@ -370,20 +378,19 @@ input[type='text'] {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 5px;
 }
 
 .lan-rooms-head .chip {
-  min-height: 24px;
-  font-size: 10px;
-  padding: 2px 8px;
+  min-height: 30px;
+  font-size: 12px;
+  padding: 2px 12px;
 }
 
 .lan-rooms-list {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 92px;
+  gap: 6px;
+  max-height: 250px;
   overflow-y: auto;
 }
 
@@ -428,10 +435,11 @@ input[type='text'] {
 }
 
 .lan-rooms-empty {
-  font-size: 11px;
+  font-size: 13px;
+  line-height: 1.45;
   color: var(--ivory-muted);
   text-align: center;
-  padding: 6px 4px;
+  padding: 28px 12px;
 }
 
 .lan-code-row {
@@ -1715,13 +1723,18 @@ body.touch-active .hud-killfeed { top: calc(64px + var(--safe-top)); }
   .chip { min-height: 30px; font-size: 12px; padding: 2px 6px; }
   .menu-actions { margin-top: 8px; gap: 6px; }
   .menu-actions .btn { min-height: 36px; font-size: 14px; padding: 0 12px; }
-  .lan-rooms-box { margin-top: 5px; padding: 5px 6px; }
-  .lan-rooms-list { max-height: 54px; }
-  .lan-room-item { padding: 4px 6px; }
+  .lan-room-item { padding: 6px 8px; }
   .lan-code-row .btn { min-height: 34px; font-size: 13px; }
-  .lan-manual-toggle { margin-top: 3px; font-size: 10px; }
+  .lan-manual-toggle { margin-top: 5px; font-size: 11px; }
   .menu-preview-list { gap: 6px; margin-top: 6px; }
-  .menu-layout > div:last-child { padding-top: 52px; }
+  .menu-side-col { padding-top: 52px; }
+  .menu-layout-single {
+    grid-template-columns: minmax(290px, 400px);
+    justify-content: center;
+  }
+  .lan-rooms-panel { min-height: 196px; gap: 6px; }
+  .lan-rooms-list { max-height: 168px; gap: 5px; }
+  .lan-rooms-empty { font-size: 12px; padding: 18px 8px; }
   .menu-preview-list .map-card img { height: 70px; }
   .menu-preview-list .map-card-meta { padding: 4px 6px; }
   .menu-preview-list .map-card-name { font-size: 12px; }

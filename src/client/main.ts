@@ -101,8 +101,6 @@ class RushpointApp {
   private lastResult: MatchResultPayload | null = null;
   private pendingJoinCode = '';
   private selectedMenuMap: MapId = 'net-yard';
-  private selectedMenuMode: GameMode = 'tdm';
-  private selectedMenuFfaRandom = false;
   private joinModeExpanded = false;
   private mapThumbUrls = new Map<MapId, string>();
   private toastMsg = '';
@@ -1042,6 +1040,8 @@ class RushpointApp {
   }
 
   private renderMenu(): void {
+    const isAndroidJoinLocal = this.isAndroidApp && this.androidConnMode === 'join-local';
+    const isJoinView = isAndroidJoinLocal || this.joinModeExpanded;
     const mapCards = MAP_LIST.map((m) => {
       const thumb = this.mapThumbUrls.get(m.id);
       return `
@@ -1055,13 +1055,59 @@ class RushpointApp {
       `;
     }).join('');
 
+    const nearbyRoomsHtml =
+      this.androidDiscoveredRooms.length > 0
+        ? this.androidDiscoveredRooms
+            .map((r, i) => {
+              const mapName = MAPS[r.mapId as MapId]?.name ?? r.mapId;
+              const label = r.code ? `${escapeHtml(r.code)} · ${escapeHtml(r.hostName)}` : escapeHtml(r.hostName || 'LAN Server');
+              const sub = r.code
+                ? `${escapeHtml(mapName)} · ${r.mode === 'ffa' ? 'FFA' : 'TDM'} · ${r.players}/${r.maxPlayers}`
+                : `${escapeHtml(r.ip)}:${r.port} · Enter code to join`;
+              return `
+                <button class="lan-room-item" data-lan-idx="${i}" type="button">
+                  <span>
+                    <strong>${label}</strong>
+                    <small>${sub}</small>
+                  </span>
+                  <span class="lan-join-pill">${r.code ? 'JOIN' : 'USE'}</span>
+                </button>
+              `;
+            })
+            .join('')
+        : `<div class="lan-rooms-empty">${this.androidScanning ? 'Searching Wi-Fi & Hotspot...' : 'No nearby rooms found yet.<br/>Make sure both phones share the same Wi-Fi or Hotspot.'}</div>`;
+
+    const rightColumn = isAndroidJoinLocal
+      ? `
+          <div class="menu-side-col">
+            <div class="panel lan-rooms-panel">
+              <div class="lan-rooms-head">
+                <span style="font-family:var(--font-display);font-size:15px;letter-spacing:0.12em;color:var(--ivory);">NEARBY ROOMS</span>
+                <button class="chip" id="btn-scan-lan" type="button" ${this.androidScanning ? 'disabled' : ''}>${this.androidScanning ? 'Scanning...' : 'Scan'}</button>
+              </div>
+              <div class="lan-rooms-list">${nearbyRoomsHtml}</div>
+            </div>
+          </div>
+        `
+      : isJoinView
+      ? `<div class="menu-side-col menu-side-empty" aria-hidden="true"></div>`
+      : `
+          <div class="menu-side-col">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;">
+              <span style="font-family:var(--font-display);font-size:15px;letter-spacing:0.12em;color:var(--ivory);">ARENAS</span>
+              <span style="font-size:12px;color:var(--ivory-muted);">1v1–4v4 · FFA 2–8</span>
+            </div>
+            <div class="menu-preview-list">${mapCards}</div>
+          </div>
+        `;
+
     this.overlayContainer.innerHTML = `
       <div class="screen">
-        <div class="menu-layout">
+        <div class="menu-layout ${isJoinView && !isAndroidJoinLocal ? 'menu-layout-single' : ''}">
           <div class="panel">
             <div class="brand-mark">
               <span class="dock-pill">PORT 01–06</span>
-              <span style="font-family:var(--font-display);letter-spacing:0.12em;font-size:13px;color:var(--ivory-muted);">${this.selectedMenuMode === 'ffa' ? 'FREE-FOR-ALL' : 'TEAM DEATHMATCH'}</span>
+              <span style="font-family:var(--font-display);letter-spacing:0.12em;font-size:13px;color:var(--ivory-muted);">COASTAL FPS</span>
             </div>
             <h1 class="brand-title">RUSH<span style="color:var(--orange);">POINT</span></h1>
             <p class="brand-sub">Fast low-poly coastal skirmishes for friends on laptops and phones.</p>
@@ -1079,72 +1125,17 @@ class RushpointApp {
                 : ''
             }
 
-            <div class="mode-strip" aria-label="Game mode">
-              <button class="chip ${this.selectedMenuMode === 'tdm' ? 'active' : ''}" data-menu-mode="tdm" type="button">TEAM DM</button>
-              <button class="chip ${this.selectedMenuMode === 'ffa' ? 'active' : ''}" data-menu-mode="ffa" type="button">FREE-FOR-ALL</button>
-            </div>
-
-            ${
-              this.selectedMenuMode === 'ffa'
-                ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;">
-                    <span class="field-label" style="margin:0;">Random Weapons</span>
-                    <button class="chip ${this.selectedMenuFfaRandom ? 'active' : ''}" id="btn-menu-ffa-random" style="min-width:92px;" type="button">${this.selectedMenuFfaRandom ? 'ON' : 'OFF'}</button>
-                  </div>`
-                : ''
-            }
-
-            <div class="weapon-strip" aria-label="Primary weapon">
-              ${PRIMARY_WEAPONS.map(
-                (w) => `<button class="chip ${this.settings.primary === w ? 'active' : ''}" data-wep="${w}" ${this.selectedMenuMode === 'ffa' && this.selectedMenuFfaRandom ? 'disabled' : ''} type="button">${WEAPONS[w].shortName}</button>`
-              ).join('')}
-            </div>
-            ${
-              this.selectedMenuMode === 'ffa' && this.selectedMenuFfaRandom
-                ? `<div style="font-size:11px;color:var(--ivory-muted);margin-top:4px;">Random gun assigned to each player on spawn & every respawn.</div>`
-                : ''
-            }
-
             ${
               this.isAndroidApp && this.androidConnMode === 'host'
                 ? `
-              <div style="font-size:11px;color:var(--ivory-muted);margin-top:8px;">Turn on Hotspot or Wi-Fi so friends scan your QR code in any browser or the app.</div>
-              <div class="menu-actions">
+              <div style="font-size:12px;color:var(--ivory-muted);margin-top:12px;line-height:1.35;">Choose mode, weapon & rules inside the lobby. Turn on Hotspot or Wi-Fi so friends join automatically or scan your QR code.</div>
+              <div class="menu-actions" style="margin-top:14px;">
                 <button class="btn btn-primary" id="btn-create-room" type="button" style="grid-column:1 / -1;">Host & Create Room</button>
               </div>
             `
-                : this.isAndroidApp && this.androidConnMode === 'join-local'
+                : isAndroidJoinLocal
                 ? `
-              <div class="lan-rooms-box">
-                <div class="lan-rooms-head">
-                  <span class="field-label" style="margin:0;">Nearby Rooms</span>
-                  <button class="chip" id="btn-scan-lan" type="button" ${this.androidScanning ? 'disabled' : ''}>${this.androidScanning ? 'Scanning...' : 'Scan'}</button>
-                </div>
-                <div class="lan-rooms-list">
-                  ${
-                    this.androidDiscoveredRooms.length > 0
-                      ? this.androidDiscoveredRooms
-                          .map((r, i) => {
-                            const mapName = MAPS[r.mapId as MapId]?.name ?? r.mapId;
-                            const label = r.code ? `${escapeHtml(r.code)} · ${escapeHtml(r.hostName)}` : escapeHtml(r.hostName || 'LAN Server');
-                            const sub = r.code
-                              ? `${escapeHtml(mapName)} · ${r.mode === 'ffa' ? 'FFA' : 'TDM'} · ${r.players}/${r.maxPlayers}`
-                              : `${escapeHtml(r.ip)}:${r.port} · Enter code below`;
-                            return `
-                              <button class="lan-room-item" data-lan-idx="${i}" type="button">
-                                <span>
-                                  <strong>${label}</strong>
-                                  <small>${sub}</small>
-                                </span>
-                                <span class="lan-join-pill">${r.code ? 'JOIN' : 'USE'}</span>
-                              </button>
-                            `;
-                          })
-                          .join('')
-                      : `<div class="lan-rooms-empty">${this.androidScanning ? 'Searching Wi-Fi & Hotspot...' : 'No rooms found yet. Same Wi-Fi or Hotspot required.'}</div>`
-                  }
-                </div>
-              </div>
-              <div style="margin-top:6px;">
+              <div style="margin-top:12px;">
                 <label class="field-label" for="input-room-code">Room Code Only (auto-finds host)</label>
                 <div class="lan-code-row">
                   <input id="input-room-code" class="text-input room-code-input" type="text" maxlength="6" placeholder="AB3CD4" value="${escapeAttr(this.pendingJoinCode)}" />
@@ -1154,7 +1145,7 @@ class RushpointApp {
               <button class="lan-manual-toggle" id="btn-toggle-manual-ip" type="button">${this.androidShowManualIp ? 'Hide manual IP' : 'Manual IP / Invite link'}</button>
               ${
                 this.androidShowManualIp
-                  ? `<div style="margin-top:4px;">
+                  ? `<div style="margin-top:6px;">
                       <input id="input-host-addr" class="text-input" type="text" placeholder="192.168.43.1:3000 or invite URL" value="${escapeAttr(this.androidHostAddr)}" />
                     </div>`
                   : ''
@@ -1172,6 +1163,7 @@ class RushpointApp {
               </div>
             `
                 : `
+              <div style="font-size:12px;color:var(--ivory-muted);margin-top:10px;">Pick mode, loadout, and match rules inside the lobby.</div>
               <div class="menu-actions">
                 <button class="btn btn-primary" id="btn-create-room" type="button">Create Room</button>
                 <button class="btn" id="btn-show-join" type="button">Join Room</button>
@@ -1180,13 +1172,7 @@ class RushpointApp {
             }
           </div>
 
-          <div>
-            <div style="display:flex;justify-content:space-between;align-items:baseline;">
-              <span style="font-family:var(--font-display);font-size:15px;letter-spacing:0.12em;color:var(--ivory);">ARENAS</span>
-              <span style="font-size:12px;color:var(--ivory-muted);">1v1–4v4 · FFA 2–8</span>
-            </div>
-            <div class="menu-preview-list">${mapCards}</div>
-          </div>
+          ${rightColumn}
         </div>
       </div>
     `;
@@ -1208,26 +1194,6 @@ class RushpointApp {
         if (next === 'join-local') {
           void this.scanNearbyLanRooms();
         }
-      });
-    });
-
-    this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-menu-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.selectedMenuMode = btn.dataset.menuMode as GameMode;
-        this.renderMenu();
-      });
-    });
-
-    document.getElementById('btn-menu-ffa-random')?.addEventListener('click', () => {
-      this.selectedMenuFfaRandom = !this.selectedMenuFfaRandom;
-      this.renderMenu();
-    });
-
-    this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-wep]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.settings.primary = btn.dataset.wep as PrimaryWeaponId;
-        saveSettings(this.settings);
-        this.renderMenu();
       });
     });
 
@@ -1435,11 +1401,11 @@ class RushpointApp {
             v: PROTOCOL_VERSION,
             t: 'create_room',
             name,
-            mode: this.selectedMenuMode,
+            mode: 'tdm',
             mapId: this.selectedMenuMap,
             teamSize: 1,
             primary: this.settings.primary,
-            ffaRandomWeapons: this.selectedMenuMode === 'ffa' ? this.selectedMenuFfaRandom : false,
+            ffaRandomWeapons: false,
           });
         } catch (err) {
           this.showToast((err as Error).message, 'error');
