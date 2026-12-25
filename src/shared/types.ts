@@ -248,7 +248,9 @@ export type PlayerSnapshotTuple = [
   number, // 16 primary weapon index (0..3)
   number, // 17 reload progress (0..100)
   number, // 18 vy (cm/s) for exact jump reconciliation
-  number?, // 19 optional private next random primary weapon index (0..3) while dead in FFA random-weapons mode
+  number?, // 19 optional private next random primary weapon index (0..3) while dead in FFA random-weapons mode (-1 if none)
+  number?, // 20 optional private vx (cm/s) for exact horizontal reconciliation
+  number?, // 21 optional private vz (cm/s) for exact horizontal reconciliation
 ];
 
 export interface ShotEventPayload {

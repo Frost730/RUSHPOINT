@@ -171,8 +171,12 @@ export class InputController {
       const ky = dy * scale;
       this.joyVecX = kx / maxRadius;
       this.joyVecY = -ky / maxRadius; // up on screen = forward (+Z)
-      // Outer-ring sprint when pushed forward past 76% radius
-      this.joySprint = dist >= maxRadius * 0.76 && this.joyVecY > 0.45;
+      // Outer-ring sprint with hysteresis (prevents flickering near the edge of the ring!)
+      if (this.joySprint) {
+        this.joySprint = dist >= maxRadius * 0.68 && this.joyVecY > 0.22;
+      } else {
+        this.joySprint = dist >= maxRadius * 0.78 && this.joyVecY > 0.35;
+      }
       setJoyKnob(kx, ky, this.joySprint);
     });
 
