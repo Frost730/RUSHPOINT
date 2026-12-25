@@ -513,7 +513,8 @@ export class InputController {
       this.dragLookLastX = e.clientX;
       this.dragLookLastY = e.clientY;
       const s = this.getSettings();
-      const sens = s.sensitivity * 0.0045;
+      const adsMult = this.mouseAds ? 0.65 : 1.0;
+      const sens = s.sensitivity * 0.0045 * adsMult;
       this.yaw = wrapAngle(this.yaw - dx * sens);
       this.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, this.pitch - dy * sens));
     };

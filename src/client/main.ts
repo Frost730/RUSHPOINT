@@ -269,6 +269,10 @@ class RushpointApp {
       if (e.code === 'Escape' && this.showHudEditor) {
         e.stopPropagation();
         this.closeHudEditor(false);
+      } else if (e.code === 'Escape' && this.showSettings) {
+        e.stopPropagation();
+        this.showSettings = false;
+        this.renderSettings();
       }
     });
     this.renderScreen();
@@ -440,6 +444,7 @@ class RushpointApp {
     if (this.hudRefs) {
       this.hudRefs.fireLeftBtn.classList.toggle('hidden', !(touch && this.settings.leftFireButton));
       this.hudRefs.fireRightBtn.classList.toggle('hidden', !(touch && this.settings.rightFireButton));
+      this.hudRefs.perf.classList.toggle('hidden', !this.settings.showPerf);
     }
     const enableControls =
       this.screen === 'playing' &&
@@ -1645,7 +1650,7 @@ class RushpointApp {
             <label class="field-label">Button Opacity: <span id="lbl-op">${Math.round(s.touchOpacity * 100)}%</span></label>
             <input id="set-op" type="range" min="0.35" max="1" step="0.05" value="${s.touchOpacity}" />
           </div>
-          <div class="setting-row">
+          <div class="setting-row setting-aim-mode">
             <label class="field-label">Aim Button Mode</label>
             <select id="set-aim-mode" class="select-input" style="min-height:36px;">
               <option value="tap" ${s.touchAimMode === 'tap' ? 'selected' : ''}>Tap (Toggle On / Off)</option>

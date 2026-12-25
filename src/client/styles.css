@@ -1697,7 +1697,20 @@ body.touch-active .hud-killfeed { top: calc(64px + var(--safe-top)); }
   .slot-meta { font-size: 10px; gap: 4px; }
   .slot-meta > span:first-child { display: none; }
   .team-col .btn-sm { min-height: 22px; padding: 1px 6px; font-size: 10px; }
-  .settings-grid { grid-template-columns: 1fr 1fr 1fr; gap: 6px 12px; }
+  .settings-panel {
+    width: min(800px, calc(100vw - 24px));
+    max-height: calc(100vh - 16px);
+    padding: 12px 16px;
+  }
+  .settings-panel h2 { font-size: 24px !important; }
+  .settings-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px 12px; margin-top: 4px; }
+  .settings-section-title { margin-top: 4px; font-size: 12px; padding-bottom: 2px; }
+  .settings-panel .field-label { font-size: 11px; margin-bottom: 0; white-space: nowrap; }
+  .settings-panel .select-input { min-height: 32px !important; padding: 4px 8px; font-size: 13px; }
+  .settings-panel .setting-aim-mode { grid-column: span 2; }
+  .settings-panel .setting-check { font-size: 13px; gap: 6px; }
+  .settings-actions { margin-top: 8px; padding-top: 8px; }
+  .settings-actions .btn-sm { min-height: 32px; padding: 4px 12px; }
   .hud-editor-bar { flex-wrap: nowrap; white-space: nowrap; gap: 6px; padding: 5px 10px; }
   .hud-editor-size-wrap input[type='range'] { width: 70px; }
   .hud-editor-bar .btn-sm { padding: 4px 8px; font-size: 12px; min-height: 30px; }
