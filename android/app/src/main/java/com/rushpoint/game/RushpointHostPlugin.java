@@ -87,6 +87,7 @@ public class RushpointHostPlugin extends Plugin {
     private volatile String activeRoomJson = null;
     private volatile int boundPort = 0;
     private volatile String selectedLanIp = null;
+    private volatile boolean manualLanOverride = false;
 
     private ServerSocket serverSocket = null;
     private DatagramSocket discoverySocket = null;
@@ -209,6 +210,7 @@ public class RushpointHostPlugin extends Plugin {
             return;
         }
         selectedLanIp = addr;
+        manualLanOverride = true;
         call.resolve(new JSObject().put("selectedIp", selectedLanIp));
     }
 
@@ -1392,15 +1394,17 @@ public class RushpointHostPlugin extends Plugin {
     }
 
     private String resolveSelectedIp(List<LanEntry> list) {
-        if (selectedLanIp != null) {
+        if (manualLanOverride && selectedLanIp != null) {
             for (LanEntry e : list) {
                 if (e.address.equals(selectedLanIp)) return selectedLanIp;
             }
+            manualLanOverride = false;
         }
         if (!list.isEmpty()) {
             selectedLanIp = list.get(0).address;
             return selectedLanIp;
         }
+        selectedLanIp = null;
         return null;
     }
 

@@ -71,6 +71,8 @@ class RushpointApp {
   private androidScanning = false;
   private androidDiscoveredRooms: DiscoveredLanRoom[] = [];
   private nativeHost: NativeHostController | null = null;
+  private lanRefreshTimer: number | null = null;
+  private lanRefreshInFlight = false;
   private serverInfo: ServerInfoResponse = {
     mode: 'online',
     selectedLanIp: null,
@@ -201,6 +203,11 @@ class RushpointApp {
 
     if (this.isAndroidApp) {
       window.addEventListener('rushpoint:back', () => this.handleAndroidBack());
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && this.screen === 'lobby' && this.nativeHost?.isHosting()) {
+          void this.refreshAndroidLanInfo();
+        }
+      });
     }
 
     try {
@@ -989,11 +996,89 @@ class RushpointApp {
   }
 
   private async stopAndroidHostIfActive(): Promise<void> {
+    this.stopAndroidLanRefresh();
     if (this.nativeHost?.isHosting()) {
       this.network.setLoopbackTransport(null);
       await this.nativeHost.stopHosting();
       this.serverInfo = this.nativeHost.buildServerInfo();
     }
+  }
+
+  private syncAndroidLanRefresh(): void {
+    const shouldPoll = this.isAndroidApp && this.screen === 'lobby' && Boolean(this.nativeHost?.isHosting());
+    if (!shouldPoll) {
+      this.stopAndroidLanRefresh();
+      return;
+    }
+    if (this.lanRefreshTimer === null) {
+      this.lanRefreshTimer = window.setInterval(() => {
+        if (!document.hidden) void this.refreshAndroidLanInfo();
+      }, 3000);
+    }
+  }
+
+  private stopAndroidLanRefresh(): void {
+    if (this.lanRefreshTimer !== null) {
+      clearInterval(this.lanRefreshTimer);
+      this.lanRefreshTimer = null;
+    }
+  }
+
+  private async refreshAndroidLanInfo(): Promise<void> {
+    if (!this.nativeHost?.isHosting() || this.lanRefreshInFlight) return;
+    this.lanRefreshInFlight = true;
+    try {
+      const prevIp = this.serverInfo.selectedLanIp;
+      const next = await this.nativeHost.refreshInterfaces();
+      this.serverInfo = next;
+      if (this.screen === 'lobby' && this.room && next.selectedLanIp !== prevIp) {
+        const inviteUrl = this.getInviteUrl(this.room.code);
+        const box = this.overlayContainer.querySelector<HTMLElement>('.invite-box');
+        if (box) {
+          box.innerHTML = `
+            ${
+              inviteUrl
+                ? `<div class="qr-wrap">${renderQrSvg(inviteUrl)}</div>
+                   <input class="invite-link-input" id="invite-link-input" type="text" readonly value="${escapeAttr(inviteUrl)}" />
+                   <button class="btn btn-sm" id="btn-copy-link" style="width:100%;" type="button">Copy Invite Link</button>`
+                : `<div style="font-size:13px;color:#ffd180;text-align:center;">No Wi-Fi / hotspot IP detected yet. Connect Wi-Fi or turn on Hotspot.</div>`
+            }
+            <div style="font-size:11px;color:var(--ivory-muted);text-align:center;">
+              Code works only on this LAN host.
+            </div>
+          `;
+          this.bindCopyInviteButton();
+        }
+      }
+    } catch {
+      // Keep last known LAN info on transient query errors
+    } finally {
+      this.lanRefreshInFlight = false;
+    }
+  }
+
+  private bindCopyInviteButton(): void {
+    document.getElementById('btn-copy-link')?.addEventListener('click', async () => {
+      const inp = document.getElementById('invite-link-input') as HTMLInputElement | null;
+      if (!inp) return;
+      if (navigator.clipboard && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(inp.value);
+          this.showToast('Invite link copied!', 'ok', 2000);
+          return;
+        } catch {
+          // fall through to manual select
+        }
+      }
+      inp.focus();
+      inp.select();
+      try {
+        const ok = document.execCommand('copy');
+        this.showToast(ok ? 'Invite link copied!' : 'Link selected — press Ctrl+C / Copy.', ok ? 'ok' : 'info', 3000);
+      } catch {
+        this.showToast('Link selected — press Ctrl+C / Copy.', 'info', 3000);
+      }
+    });
   }
 
   private renderModeBadge(): void {
@@ -1041,6 +1126,7 @@ class RushpointApp {
   private renderScreen(): void {
     this.network.setPingIntervalMs(this.screen === 'playing' ? ACTIVE_PING_INTERVAL_MS : PING_INTERVAL_MS);
     this.engine?.audio.setMenuMusicActive(this.screen === 'menu' || this.screen === 'lobby' || this.screen === 'result');
+    this.syncAndroidLanRefresh();
     this.renderModeBadge();
     this.hudLayer.classList.toggle('hidden', this.screen !== 'playing');
     this.renderPauseMenu();
@@ -1514,7 +1600,7 @@ class RushpointApp {
     };
 
     const lanSelector =
-      this.serverInfo.mode === 'lan' && this.serverInfo.lanInterfaces.length > 1
+      !this.isAndroidApp && this.serverInfo.mode === 'lan' && this.serverInfo.lanInterfaces.length > 1
         ? `
         <div style="width:100%;">
           <label class="field-label" for="sel-lan-ip" style="font-size:11px;">LAN Address (Host)</label>
@@ -1567,10 +1653,13 @@ class RushpointApp {
                   ? `<div class="qr-wrap">${renderQrSvg(inviteUrl)}</div>
                      <input class="invite-link-input" id="invite-link-input" type="text" readonly value="${escapeAttr(inviteUrl)}" />
                      <button class="btn btn-sm" id="btn-copy-link" style="width:100%;" type="button">Copy Invite Link</button>`
-                  : `<div style="font-size:13px;color:#ffd180;text-align:center;">No LAN IPv4 address detected. Connect Wi-Fi/Ethernet and restart <code>npm run lan</code>.</div>`
+                  : `<div style="font-size:13px;color:#ffd180;text-align:center;">${
+                      this.isAndroidApp
+                        ? 'No Wi-Fi / hotspot IP detected yet. Connect Wi-Fi or turn on Hotspot.'
+                        : 'No LAN IPv4 address detected. Connect Wi-Fi/Ethernet and restart <code>npm run lan</code>.'
+                    }</div>`
               }
               ${lanSelector}
-              ${this.isAndroidApp && this.nativeHost?.isHosting() ? `<button class="btn btn-sm" id="btn-refresh-lan-ip" style="width:100%;" type="button">Refresh IP</button>` : ''}
               <div style="font-size:11px;color:var(--ivory-muted);text-align:center;">
                 ${this.serverInfo.mode === 'lan' ? 'Code works only on this LAN host.' : 'Code works only on this Online host.'}
               </div>
@@ -1745,43 +1834,7 @@ class RushpointApp {
       });
     });
 
-    document.getElementById('btn-copy-link')?.addEventListener('click', async () => {
-      const inp = document.getElementById('invite-link-input') as HTMLInputElement;
-      if (navigator.clipboard && window.isSecureContext) {
-        try {
-          await navigator.clipboard.writeText(inp.value);
-          this.showToast('Invite link copied!', 'ok', 2000);
-          return;
-        } catch {
-          // fall through to manual select
-        }
-      }
-      inp.focus();
-      inp.select();
-      try {
-        const ok = document.execCommand('copy');
-        this.showToast(ok ? 'Invite link copied!' : 'Link selected — press Ctrl+C / Copy.', ok ? 'ok' : 'info', 3000);
-      } catch {
-        this.showToast('Link selected — press Ctrl+C / Copy.', 'info', 3000);
-      }
-    });
-
-    document.getElementById('btn-refresh-lan-ip')?.addEventListener('click', async () => {
-      if (!this.nativeHost) return;
-      try {
-        this.serverInfo = await this.nativeHost.refreshInterfaces();
-        this.renderLobby(room);
-        this.showToast(
-          this.serverInfo.selectedLanIp
-            ? `LAN IP: ${this.serverInfo.selectedLanIp}`
-            : 'No Wi-Fi / hotspot IP found yet. Turn on Hotspot and tap Refresh IP.',
-          this.serverInfo.selectedLanIp ? 'ok' : 'info',
-          3000
-        );
-      } catch {
-        this.showToast('Could not refresh phone IP addresses.', 'error');
-      }
-    });
+    this.bindCopyInviteButton();
 
     document.getElementById('sel-lan-ip')?.addEventListener('change', async (e) => {
       const address = (e.target as HTMLSelectElement).value;
