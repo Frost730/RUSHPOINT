@@ -181,12 +181,22 @@ export function createRushpointServer(options: ServerOptions) {
     return req.socket.remoteAddress ?? 'unknown';
   };
 
+  // Exact native Capacitor WebView origins (no port, so local dev servers like localhost:5173 stay rejected).
+  const CAPACITOR_ORIGINS = new Set([
+    'http://localhost',
+    'https://localhost',
+    'capacitor://localhost',
+  ]);
+
   const isAllowedOrigin = (req: http.IncomingMessage): boolean => {
     if (mode !== 'online') return true;
     const origin = req.headers.origin;
     if (!origin) return true; // allow non-browser test/CLI clients
     try {
-      const originHost = new URL(origin).host.toLowerCase();
+      const parsedOrigin = new URL(origin);
+      const originKey = `${parsedOrigin.protocol}//${parsedOrigin.host}`.toLowerCase();
+      if (CAPACITOR_ORIGINS.has(originKey)) return true;
+      const originHost = parsedOrigin.host.toLowerCase();
       const reqHost = (req.headers.host ?? '').toLowerCase();
       if (originHost === reqHost) return true;
       if (publicOrigin && new URL(publicOrigin).host.toLowerCase() === originHost) return true;
