@@ -198,7 +198,9 @@ export class SoundEngine {
     if (typeof Audio === 'undefined') return null;
     if (!this.menuAudio) {
       const a = new Audio();
-      a.preload = 'none';
+      // Buffer quietly in the background once menu music is enabled & active (0 bytes when OFF)
+      // so playback starts instantly on the user's first click/tap instead of waiting for fetch.
+      a.preload = 'auto';
       a.loop = true;
       a.volume = 0;
       a.src = '/audio/menu_music.mp3';
@@ -227,7 +229,9 @@ export class SoundEngine {
     const startedAt = performance.now();
     this.menuFadeTimer = window.setInterval(() => {
       const p = Math.min(1, (performance.now() - startedAt) / durationMs);
-      a.volume = startVol + (targetVol - startVol) * p;
+      // Ease-out fade-in so music becomes audible immediately without sluggish silence
+      const k = pauseAtEnd ? p : 1 - (1 - p) * (1 - p);
+      a.volume = startVol + (targetVol - startVol) * k;
       if (p >= 1) {
         if (this.menuFadeTimer !== null) {
           clearInterval(this.menuFadeTimer);
@@ -257,7 +261,7 @@ export class SoundEngine {
         playPromise
           .then(() => {
             if (this.menuMusicEnabled && this.menuMusicActive && !(typeof document !== 'undefined' && document.hidden)) {
-              this.fadeMenuAudio(this.getTargetMenuVolume(), 700, false);
+              this.fadeMenuAudio(this.getTargetMenuVolume(), 220, false);
             } else {
               a.pause();
             }
@@ -266,7 +270,7 @@ export class SoundEngine {
             // Autoplay blocked until user gesture; unlock() retries smoothly.
           });
       } else {
-        this.fadeMenuAudio(target, 700, false);
+        this.fadeMenuAudio(target, 220, false);
       }
     } else {
       this.fadeMenuAudio(target, 300, false);
