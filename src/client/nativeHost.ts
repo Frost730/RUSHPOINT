@@ -37,6 +37,7 @@ interface RushpointHostPluginInterface {
     rooms: DiscoveredLanRoom[];
     gatewayIp: string | null;
   }>;
+  bindNetworkForOrigin(opts: { origin: string | null }): Promise<{ bound: boolean }>;
   sendWs(opts: { id: number; data: string }): Promise<{ ok: boolean }>;
   sendWsBatch(opts: { items: Array<{ id: number; data: string }> }): Promise<{ ok: boolean }>;
   closeWs(opts: { id: number; code?: number; reason?: string }): Promise<{ ok: boolean }>;
@@ -174,6 +175,15 @@ export class NativeHostController {
   async discoverRooms(code?: string): Promise<DiscoveredLanRoom[]> {
     const res = await this.plugin.discoverRooms({ code: code ?? '', port: 3000 });
     return Array.isArray(res.rooms) ? res.rooms : [];
+  }
+
+  async bindNetworkForOrigin(origin: string | null): Promise<boolean> {
+    try {
+      const res = await this.plugin.bindNetworkForOrigin({ origin });
+      return Boolean(res?.bound);
+    } catch {
+      return false;
+    }
   }
 
   async refreshInterfaces(): Promise<ServerInfoResponse> {

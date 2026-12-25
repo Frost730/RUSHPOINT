@@ -2,7 +2,13 @@ package com.rushpoint.game;
 
 import android.content.Context;
 import android.content.res.AssetManager;
+import android.net.ConnectivityManager;
 import android.net.DhcpInfo;
+import android.net.LinkAddress;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.PowerManager;
@@ -228,6 +234,33 @@ public class RushpointHostPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void bindNetworkForOrigin(PluginCall call) {
+        String origin = call.getString("origin", null);
+        boolean bound = false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                if (origin == null || origin.trim().isEmpty()) {
+                    cm.bindProcessToNetwork(null);
+                } else {
+                    String host = new URL(origin.trim()).getHost();
+                    if (isPrivateIpv4(host)) {
+                        Network match = findMatchingWifiNetwork(host);
+                        if (match != null) {
+                            bound = cm.bindProcessToNetwork(match);
+                        } else {
+                            cm.bindProcessToNetwork(null);
+                        }
+                    } else {
+                        cm.bindProcessToNetwork(null);
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        call.resolve(new JSObject().put("bound", bound));
+    }
+
+    @PluginMethod
     public void discoverRooms(PluginCall call) {
         final String targetCode = call.getString("code", "").trim().toUpperCase(Locale.ROOT);
         final int scanPort = call.getInt("port", DEFAULT_HTTP_PORT);
@@ -240,16 +273,21 @@ public class RushpointHostPlugin extends Plugin {
                 for (LanEntry e : localIfs) selfIps.add(e.address);
                 ConcurrentHashMap<String, JSONObject> found = new ConcurrentHashMap<>();
 
-                // Layer 1: UDP broadcast probe on port 3001 (instant on same Wi-Fi & Hotspot)
+                // Layer 1: Per-interface bound UDP broadcast probe on port 3001
+                // (avoids Android sending 255.255.255.255 out cellular or the wrong Wi-Fi interface)
                 probeUdpBeacons(localIfs, selfIps, found);
 
-                // Layer 2: Direct hotspot/router gateway probe (works even when UDP broadcast is dropped)
-                String gw = getWifiGatewayIp();
-                if (gw != null && !selfIps.contains(gw) && !gw.equals("0.0.0.0")) {
-                    probeHttpHost(gw, scanPort, found, 350);
+                // Layer 2: Direct hotspot/router gateway probe using ConnectivityManager LinkProperties
+                // (works on Android 12-16 even when DhcpInfo returns 0 or Mobile Data is active)
+                Set<String> gateways = getWifiGatewayIps();
+                String firstGw = null;
+                for (String gw : gateways) {
+                    if (gw == null || selfIps.contains(gw) || gw.equals("0.0.0.0")) continue;
+                    if (firstGw == null) firstGw = gw;
+                    probeHttpHost(gw, scanPort, found, 320, findMatchingWifiNetwork(gw));
                 }
 
-                // Layer 3: Fast parallel /24 HTTP subnet fallback if no match yet
+                // Layer 3: Fast parallel /24 HTTP subnet fallback across active Wi-Fi/Hotspot subnets
                 boolean matchedTarget = !targetCode.isEmpty() && containsRoomCode(found, targetCode);
                 if (!matchedTarget && (found.isEmpty() || !targetCode.isEmpty())) {
                     scanLocalSubnets(localIfs, selfIps, scanPort, targetCode, found);
@@ -264,7 +302,7 @@ public class RushpointHostPlugin extends Plugin {
 
                 JSObject res = new JSObject();
                 res.put("rooms", roomsArr);
-                res.put("gatewayIp", gw != null ? gw : JSONObject.NULL);
+                res.put("gatewayIp", firstGw != null ? firstGw : JSONObject.NULL);
                 call.resolve(res);
             } catch (Exception e) {
                 call.resolve(new JSObject().put("rooms", new JSArray()));
@@ -283,38 +321,58 @@ public class RushpointHostPlugin extends Plugin {
     }
 
     private void probeUdpBeacons(List<LanEntry> localIfs, Set<String> selfIps, ConcurrentHashMap<String, JSONObject> found) {
-        DatagramSocket sock = null;
+        byte[] probeBytes = DISCOVERY_PROBE.getBytes(StandardCharsets.UTF_8);
+        List<DatagramSocket> sockets = new ArrayList<>();
         try {
-            sock = new DatagramSocket(null);
-            sock.setReuseAddress(true);
-            sock.setBroadcast(true);
-            sock.bind(new InetSocketAddress(0));
-            sock.setSoTimeout(320);
-
-            byte[] probeBytes = DISCOVERY_PROBE.getBytes(StandardCharsets.UTF_8);
-            Set<String> targets = new HashSet<>();
-            targets.add("255.255.255.255");
-            for (LanEntry e : localIfs) {
-                if (e.broadcast != null && !e.broadcast.isEmpty()) {
-                    targets.add(e.broadcast);
-                } else {
-                    String prefix = ipv4Prefix24(e.address);
-                    if (prefix != null) targets.add(prefix + ".255");
+            if (localIfs.isEmpty()) {
+                DatagramSocket s = new DatagramSocket(null);
+                s.setReuseAddress(true);
+                s.setBroadcast(true);
+                s.bind(new InetSocketAddress(0));
+                s.setSoTimeout(200);
+                sockets.add(s);
+                try { s.send(new DatagramPacket(probeBytes, probeBytes.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_UDP_PORT)); } catch (IOException ignored) {}
+            } else {
+                for (LanEntry e : localIfs) {
+                    try {
+                        DatagramSocket s = new DatagramSocket(null);
+                        s.setReuseAddress(true);
+                        s.setBroadcast(true);
+                        s.bind(new InetSocketAddress(e.address, 0));
+                        s.setSoTimeout(160);
+                        Network net = findMatchingWifiNetwork(e.address);
+                        if (net != null) {
+                            try { net.bindSocket(s); } catch (IOException ignored) {}
+                        }
+                        sockets.add(s);
+                        Set<String> targets = new HashSet<>();
+                        targets.add("255.255.255.255");
+                        if (e.broadcast != null && !e.broadcast.isEmpty()) {
+                            targets.add(e.broadcast);
+                        } else {
+                            String prefix = ipv4Prefix24(e.address);
+                            if (prefix != null) targets.add(prefix + ".255");
+                        }
+                        for (int round = 0; round < 2; round++) {
+                            for (String t : targets) {
+                                try {
+                                    s.send(new DatagramPacket(probeBytes, probeBytes.length, InetAddress.getByName(t), DISCOVERY_UDP_PORT));
+                                } catch (IOException ignored) {}
+                            }
+                        }
+                    } catch (Exception ignored) {}
                 }
             }
-            for (int round = 0; round < 2; round++) {
-                for (String t : targets) {
-                    try {
-                        InetAddress addr = InetAddress.getByName(t);
-                        sock.send(new DatagramPacket(probeBytes, probeBytes.length, addr, DISCOVERY_UDP_PORT));
-                    } catch (IOException ignored) {}
-                }
-                long deadline = System.currentTimeMillis() + 360;
-                byte[] buf = new byte[2048];
-                while (System.currentTimeMillis() < deadline) {
+
+            long deadline = System.currentTimeMillis() + 550;
+            byte[] buf = new byte[2048];
+            while (System.currentTimeMillis() < deadline) {
+                boolean gotAny = false;
+                for (DatagramSocket sock : sockets) {
                     try {
                         DatagramPacket pkt = new DatagramPacket(buf, buf.length);
                         sock.receive(pkt);
+                        gotAny = true;
                         String senderIp = pkt.getAddress() != null ? pkt.getAddress().getHostAddress() : "";
                         if (senderIp == null || senderIp.isEmpty() || selfIps.contains(senderIp)) continue;
                         String text = new String(pkt.getData(), pkt.getOffset(), pkt.getLength(), StandardCharsets.UTF_8);
@@ -337,34 +395,41 @@ public class RushpointHostPlugin extends Plugin {
                         entry.put("hostType", j.optString("hostType", "android"));
                         found.put(origin, entry);
                     } catch (IOException ignored) {
-                        break;
                     } catch (Exception ignored) {}
                 }
-                if (!found.isEmpty()) break;
+                if (gotAny && !found.isEmpty()) {
+                    deadline = Math.min(deadline, System.currentTimeMillis() + 140);
+                }
             }
         } catch (Exception ignored) {
         } finally {
-            if (sock != null) sock.close();
+            for (DatagramSocket sock : sockets) {
+                try { sock.close(); } catch (Exception ignored) {}
+            }
         }
     }
 
     private void scanLocalSubnets(List<LanEntry> localIfs, Set<String> selfIps, int port, String targetCode, ConcurrentHashMap<String, JSONObject> found) {
-        Set<String> prefixes = new HashSet<>();
+        Map<String, Network> prefixNets = new HashMap<>();
         for (LanEntry e : localIfs) {
             String p = ipv4Prefix24(e.address);
-            if (p != null) prefixes.add(p);
+            if (p != null && !prefixNets.containsKey(p)) {
+                prefixNets.put(p, findMatchingWifiNetwork(e.address));
+            }
         }
-        if (prefixes.isEmpty()) return;
+        if (prefixNets.isEmpty()) return;
 
-        ExecutorService pool = Executors.newFixedThreadPool(32);
+        ExecutorService pool = Executors.newFixedThreadPool(64);
         AtomicBoolean stopEarly = new AtomicBoolean(false);
-        for (String prefix : prefixes) {
+        for (Map.Entry<String, Network> entry : prefixNets.entrySet()) {
+            final String prefix = entry.getKey();
+            final Network net = entry.getValue();
             for (int last = 1; last <= 254; last++) {
                 final String ip = prefix + "." + last;
                 if (selfIps.contains(ip)) continue;
                 pool.execute(() -> {
                     if (stopEarly.get()) return;
-                    JSONObject item = probeHttpHost(ip, port, found, 220);
+                    JSONObject item = probeHttpHost(ip, port, found, 180, net);
                     if (item != null && !targetCode.isEmpty() && targetCode.equalsIgnoreCase(item.optString("code", ""))) {
                         stopEarly.set(true);
                     }
@@ -373,19 +438,19 @@ public class RushpointHostPlugin extends Plugin {
         }
         pool.shutdown();
         try {
-            pool.awaitTermination(3200, TimeUnit.MILLISECONDS);
+            pool.awaitTermination(5500, TimeUnit.MILLISECONDS);
         } catch (InterruptedException ignored) {}
         pool.shutdownNow();
     }
 
-    private JSONObject probeHttpHost(String ip, int port, ConcurrentHashMap<String, JSONObject> found, int connectTimeoutMs) {
+    private JSONObject probeHttpHost(String ip, int port, ConcurrentHashMap<String, JSONObject> found, int connectTimeoutMs, Network network) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL("http://" + ip + ":" + port + "/api/server-info");
-            conn = (HttpURLConnection) url.openConnection();
+            conn = (HttpURLConnection) (network != null ? network.openConnection(url) : url.openConnection());
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(connectTimeoutMs);
-            conn.setReadTimeout(350);
+            conn.setReadTimeout(300);
             conn.setUseCaches(false);
             if (conn.getResponseCode() != 200) return null;
             try (InputStream is = conn.getInputStream(); ByteArrayOutputStream baos = new ByteArrayOutputStream()) {
@@ -432,18 +497,101 @@ public class RushpointHostPlugin extends Plugin {
         }
     }
 
-    @SuppressWarnings("deprecation")
-    private String getWifiGatewayIp() {
+    private static boolean isPrivateIpv4(String ip) {
+        if (ip == null) return false;
+        String[] parts = ip.split("\\.");
+        if (parts.length != 4) return false;
         try {
-            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-            if (wm == null) return null;
-            DhcpInfo info = wm.getDhcpInfo();
-            if (info == null || info.gateway == 0) return null;
-            int g = info.gateway;
-            return (g & 0xFF) + "." + ((g >> 8) & 0xFF) + "." + ((g >> 16) & 0xFF) + "." + ((g >> 24) & 0xFF);
+            int a = Integer.parseInt(parts[0]);
+            int b = Integer.parseInt(parts[1]);
+            int c = Integer.parseInt(parts[2]);
+            int d = Integer.parseInt(parts[3]);
+            if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return false;
+            return a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b <= 31);
+        } catch (NumberFormatException e) {
+            return false;
+        }
+    }
+
+    private static int ipv4ToInt(String ip) {
+        String[] parts = ip.split("\\.");
+        return (Integer.parseInt(parts[0]) << 24)
+            | (Integer.parseInt(parts[1]) << 16)
+            | (Integer.parseInt(parts[2]) << 8)
+            | Integer.parseInt(parts[3]);
+    }
+
+    private Network findMatchingWifiNetwork(String targetIp) {
+        if (targetIp == null || !isPrivateIpv4(targetIp)) return null;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            int target = ipv4ToInt(targetIp);
+            for (Network net : cm.getAllNetworks()) {
+                NetworkCapabilities nc = cm.getNetworkCapabilities(net);
+                if (nc == null || !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                LinkProperties lp = cm.getLinkProperties(net);
+                if (lp == null) continue;
+                for (LinkAddress la : lp.getLinkAddresses()) {
+                    InetAddress addr = la.getAddress();
+                    if (!(addr instanceof Inet4Address)) continue;
+                    int prefix = la.getPrefixLength();
+                    int mask = prefix <= 0 ? 0 : (0xFFFFFFFF << (32 - Math.min(32, prefix)));
+                    int netAddr = ipv4ToInt(addr.getHostAddress());
+                    if ((netAddr & mask) == (target & mask)) return net;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    private String getActiveWifiInterfaceName() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return null;
+            Network active = cm.getActiveNetwork();
+            if (active == null) return null;
+            NetworkCapabilities nc = cm.getNetworkCapabilities(active);
+            if (nc == null || !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null;
+            LinkProperties lp = cm.getLinkProperties(active);
+            return lp != null ? lp.getInterfaceName() : null;
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    @SuppressWarnings("deprecation")
+    private Set<String> getWifiGatewayIps() {
+        Set<String> gateways = new HashSet<>();
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) {
+                for (Network net : cm.getAllNetworks()) {
+                    NetworkCapabilities nc = cm.getNetworkCapabilities(net);
+                    if (nc == null || !nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue;
+                    LinkProperties lp = cm.getLinkProperties(net);
+                    if (lp == null) continue;
+                    for (RouteInfo ri : lp.getRoutes()) {
+                        InetAddress gw = ri.getGateway();
+                        if (gw instanceof Inet4Address && !gw.isAnyLocalAddress() && !gw.isLoopbackAddress()) {
+                            String gip = gw.getHostAddress();
+                            if (gip != null && !"0.0.0.0".equals(gip)) gateways.add(gip);
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        try {
+            WifiManager wm = (WifiManager) getContext().getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wm != null) {
+                DhcpInfo info = wm.getDhcpInfo();
+                if (info != null && info.gateway != 0) {
+                    int g = info.gateway;
+                    gateways.add((g & 0xFF) + "." + ((g >> 8) & 0xFF) + "." + ((g >> 16) & 0xFF) + "." + ((g >> 24) & 0xFF));
+                }
+            }
+        } catch (Exception ignored) {}
+        return gateways;
     }
 
     @PluginMethod
@@ -581,17 +729,32 @@ public class RushpointHostPlugin extends Plugin {
             Set<String> targets = new HashSet<>();
             targets.add("255.255.255.255");
             for (LanEntry e : discoverLanInterfaces()) {
+                Set<String> perIfTargets = new HashSet<>(targets);
                 if (e.broadcast != null && !e.broadcast.isEmpty()) {
-                    targets.add(e.broadcast);
+                    perIfTargets.add(e.broadcast);
                 } else {
                     String prefix = ipv4Prefix24(e.address);
-                    if (prefix != null) targets.add(prefix + ".255");
+                    if (prefix != null) perIfTargets.add(prefix + ".255");
                 }
-            }
-            for (String t : targets) {
+                DatagramSocket outSock = null;
                 try {
-                    ds.send(new DatagramPacket(payload, payload.length, InetAddress.getByName(t), DISCOVERY_UDP_PORT));
-                } catch (IOException ignored) {}
+                    outSock = new DatagramSocket(null);
+                    outSock.setReuseAddress(true);
+                    outSock.setBroadcast(true);
+                    outSock.bind(new InetSocketAddress(e.address, 0));
+                    Network net = findMatchingWifiNetwork(e.address);
+                    if (net != null) {
+                        try { net.bindSocket(outSock); } catch (IOException ignored) {}
+                    }
+                    for (String t : perIfTargets) {
+                        try {
+                            outSock.send(new DatagramPacket(payload, payload.length, InetAddress.getByName(t), DISCOVERY_UDP_PORT));
+                        } catch (IOException ignored) {}
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    if (outSock != null) outSock.close();
+                }
             }
         } catch (Exception ignored) {}
     }
@@ -700,6 +863,10 @@ public class RushpointHostPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.bindProcessToNetwork(null);
+        } catch (Exception ignored) {}
         stopInternal();
         super.handleOnDestroy();
     }
@@ -1057,7 +1224,7 @@ public class RushpointHostPlugin extends Plugin {
             ? "no-cache"
             : rel.startsWith("assets/")
             ? "public, max-age=31536000, immutable"
-            : rel.startsWith("audio/")
+            : rel.startsWith("audio/") || rel.startsWith("textures/")
             ? "public, max-age=86400"
             : "no-cache";
         writeSimpleHttp(out, 200, "OK", guessMime(rel), bytes, headOnly, cache, false);
@@ -1084,6 +1251,8 @@ public class RushpointHostPlugin extends Plugin {
         if (lower.endsWith(".woff")) return "font/woff";
         if (lower.endsWith(".svg")) return "image/svg+xml";
         if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".ico")) return "image/x-icon";
         if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
         if (lower.endsWith(".mp3")) return "audio/mpeg";
         if (lower.endsWith(".wav")) return "audio/wav";
@@ -1160,6 +1329,7 @@ public class RushpointHostPlugin extends Plugin {
 
     private List<LanEntry> discoverLanInterfaces() {
         List<LanEntry> out = new ArrayList<>();
+        String activeWifiIf = getActiveWifiInterfaceName();
         try {
             Enumeration<NetworkInterface> nics = NetworkInterface.getNetworkInterfaces();
             if (nics == null) return out;
@@ -1187,6 +1357,11 @@ public class RushpointHostPlugin extends Plugin {
                         score = 80;
                     } else if (name.startsWith("eth")) {
                         score = 70;
+                    }
+                    // If the phone is actively connected to a Wi-Fi router (e.g. wlan0), prefer it
+                    // over an idle/concurrent hotspot interface (e.g. wlan2) for QR & invite links.
+                    if (activeWifiIf != null && activeWifiIf.equalsIgnoreCase(nic.getName())) {
+                        score += 35;
                     }
                     if (ip.startsWith("192.168.43.") || ip.startsWith("192.168.137.")) score += 15;
                     else if (ip.startsWith("192.168.") || ip.startsWith("10.") || is172Private(ip)) score += 5;

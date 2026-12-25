@@ -973,6 +973,8 @@ class RushpointApp {
     this.pendingJoinCode = code;
     try { localStorage.setItem('rushpoint_last_lan_host', origin); } catch { /* noop */ }
     await this.stopAndroidHostIfActive();
+    const host = await this.ensureNativeHost();
+    await host.bindNetworkForOrigin(origin);
     this.network.setLoopbackTransport(null);
     this.network.setTargetOrigin(origin);
     this.serverInfo = { ...this.serverInfo, mode: 'lan' };
@@ -1331,6 +1333,8 @@ class RushpointApp {
         try {
           if (this.isAndroidApp && this.androidConnMode === 'online') {
             await this.stopAndroidHostIfActive();
+            const host = await this.ensureNativeHost();
+            await host.bindNetworkForOrigin(null);
             const mod = await import('./nativeHost.js');
             this.network.setLoopbackTransport(null);
             this.network.setTargetOrigin(mod.DEFAULT_ONLINE_ORIGIN);
@@ -1374,9 +1378,12 @@ class RushpointApp {
         this.engine?.audio.unlock();
         try {
           if (this.isAndroidApp && this.androidConnMode === 'host') {
+            await this.ensureNativeHost().then((h) => h.bindNetworkForOrigin(null));
             await this.ensureAndroidHostStarted();
           } else if (this.isAndroidApp && this.androidConnMode === 'online') {
             await this.stopAndroidHostIfActive();
+            const host = await this.ensureNativeHost();
+            await host.bindNetworkForOrigin(null);
             const mod = await import('./nativeHost.js');
             this.network.setLoopbackTransport(null);
             this.network.setTargetOrigin(mod.DEFAULT_ONLINE_ORIGIN);
