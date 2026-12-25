@@ -36,6 +36,7 @@ interface RushpointHostPluginInterface {
   discoverRooms(opts?: { code?: string; port?: number }): Promise<{
     rooms: DiscoveredLanRoom[];
     gatewayIp: string | null;
+    diag?: string;
   }>;
   bindNetworkForOrigin(opts: { origin: string | null }): Promise<{ bound: boolean }>;
   sendWs(opts: { id: number; data: string }): Promise<{ ok: boolean }>;
@@ -172,8 +173,15 @@ export class NativeHostController {
     };
   }
 
+  private lastLanDiag = '';
+
+  getLastLanDiag(): string {
+    return this.lastLanDiag;
+  }
+
   async discoverRooms(code?: string): Promise<DiscoveredLanRoom[]> {
     const res = await this.plugin.discoverRooms({ code: code ?? '', port: 3000 });
+    this.lastLanDiag = typeof res?.diag === 'string' ? res.diag : '';
     return Array.isArray(res.rooms) ? res.rooms : [];
   }
 

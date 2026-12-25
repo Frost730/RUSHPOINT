@@ -1,6 +1,7 @@
 package com.rushpoint.game;
 
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.net.ConnectivityManager;
 import android.net.DhcpInfo;
@@ -16,12 +17,16 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.view.WindowManager;
 
+import androidx.core.content.ContextCompat;
+
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -69,8 +74,14 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Embedded HTTP static + RFC 6455 WebSocket host server + zero-IP LAN room discovery
  * for RUSHPOINT Android local multiplayer.
  */
-@CapacitorPlugin(name = "RushpointHost")
+@CapacitorPlugin(
+    name = "RushpointHost",
+    permissions = {
+        @Permission(alias = "localNetwork", strings = { "android.permission.ACCESS_LOCAL_NETWORK" })
+    }
+)
 public class RushpointHostPlugin extends Plugin {
+    private static final String PERM_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWORK";
     private static final String WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
     private static final int DISCOVERY_UDP_PORT = 3001;
     private static final int DEFAULT_HTTP_PORT = 3000;
@@ -262,8 +273,59 @@ public class RushpointHostPlugin extends Plugin {
         call.resolve(new JSObject().put("bound", bound));
     }
 
+    private boolean isLocalNetworkPermissionDefined() {
+        try {
+            getContext().getPackageManager().getPermissionInfo(PERM_LOCAL_NETWORK, 0);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean hasLocalNetworkAccess() {
+        // Only enforced on Android 16+/17+ when the platform defines ACCESS_LOCAL_NETWORK.
+        if (Build.VERSION.SDK_INT < 36 || !isLocalNetworkPermissionDefined()) return true;
+        try {
+            return ContextCompat.checkSelfPermission(getContext(), PERM_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED;
+        } catch (Exception ignored) {
+            return true;
+        }
+    }
+
+    @PermissionCallback
+    private void localNetworkCallback(PluginCall call) {
+        String method = call.getMethodName();
+        if ("discoverRooms".equals(method)) {
+            if (!hasLocalNetworkAccess()) {
+                JSObject res = new JSObject();
+                res.put("rooms", new JSArray());
+                res.put("gatewayIp", JSONObject.NULL);
+                res.put("diag", "LOCAL_NET_PERM_DENIED");
+                call.resolve(res);
+                return;
+            }
+            runDiscoverRooms(call);
+        } else if ("startServer".equals(method)) {
+            if (!hasLocalNetworkAccess()) {
+                call.reject("Allow Nearby Devices / Local Network permission in App Settings to host local games.");
+                return;
+            }
+            runStartServer(call);
+        } else {
+            call.resolve(new JSObject().put("ok", hasLocalNetworkAccess()));
+        }
+    }
+
     @PluginMethod
     public void discoverRooms(PluginCall call) {
+        if (!hasLocalNetworkAccess()) {
+            requestPermissionForAlias("localNetwork", call, "localNetworkCallback");
+            return;
+        }
+        runDiscoverRooms(call);
+    }
+
+    private void runDiscoverRooms(PluginCall call) {
         final String targetCode = call.getString("code", "").trim().toUpperCase(Locale.ROOT);
         final int scanPort = call.getInt("port", DEFAULT_HTTP_PORT);
         ExecutorService exec = Executors.newSingleThreadExecutor();
@@ -272,27 +334,32 @@ public class RushpointHostPlugin extends Plugin {
             try {
                 List<LanEntry> localIfs = discoverLanInterfaces();
                 Set<String> selfIps = new HashSet<>();
-                for (LanEntry e : localIfs) selfIps.add(e.address);
+                List<String> ifSummary = new ArrayList<>();
+                for (LanEntry e : localIfs) {
+                    selfIps.add(e.address);
+                    ifSummary.add(e.address);
+                }
                 ConcurrentHashMap<String, JSONObject> found = new ConcurrentHashMap<>();
+                AtomicInteger udpSent = new AtomicInteger(0);
+                AtomicInteger udpPermErr = new AtomicInteger(0);
+                AtomicInteger httpErr = new AtomicInteger(0);
 
                 // Layer 1: Per-interface bound UDP broadcast probe on port 3001
-                // (avoids Android sending 255.255.255.255 out cellular or the wrong Wi-Fi interface)
-                probeUdpBeacons(localIfs, selfIps, found);
+                probeUdpBeacons(localIfs, selfIps, found, udpSent, udpPermErr);
 
                 // Layer 2: Direct hotspot/router gateway probe using ConnectivityManager LinkProperties
-                // (works on Android 12-16 even when DhcpInfo returns 0 or Mobile Data is active)
                 Set<String> gateways = getWifiGatewayIps();
                 String firstGw = null;
                 for (String gw : gateways) {
                     if (gw == null || selfIps.contains(gw) || gw.equals("0.0.0.0")) continue;
                     if (firstGw == null) firstGw = gw;
-                    probeHttpHost(gw, scanPort, found, 320, findMatchingWifiNetwork(gw));
+                    probeHttpHost(gw, scanPort, found, 320, findMatchingWifiNetwork(gw), httpErr);
                 }
 
                 // Layer 3: Fast parallel /24 HTTP subnet fallback across active Wi-Fi/Hotspot subnets
                 boolean matchedTarget = !targetCode.isEmpty() && containsRoomCode(found, targetCode);
                 if (!matchedTarget && (found.isEmpty() || !targetCode.isEmpty())) {
-                    scanLocalSubnets(localIfs, selfIps, scanPort, targetCode, found);
+                    scanLocalSubnets(localIfs, selfIps, scanPort, targetCode, found, httpErr);
                 }
 
                 JSArray roomsArr = new JSArray();
@@ -302,12 +369,21 @@ public class RushpointHostPlugin extends Plugin {
                     roomsArr.put(obj);
                 }
 
+                String diag = ifSummary.isEmpty()
+                    ? "NO_WIFI_IFACE"
+                    : (udpPermErr.get() > 0 ? "EPERM " : "")
+                        + "if=" + String.join(",", ifSummary)
+                        + " udp=" + udpSent.get()
+                        + " gw=" + (firstGw != null ? firstGw : "none")
+                        + " rooms=" + found.size();
+
                 JSObject res = new JSObject();
                 res.put("rooms", roomsArr);
                 res.put("gatewayIp", firstGw != null ? firstGw : JSONObject.NULL);
+                res.put("diag", diag);
                 call.resolve(res);
             } catch (Exception e) {
-                call.resolve(new JSObject().put("rooms", new JSArray()));
+                call.resolve(new JSObject().put("rooms", new JSArray()).put("diag", "ERR:" + e.getClass().getSimpleName()));
             } finally {
                 releaseMulticastLock(mLock);
                 exec.shutdown();
@@ -322,7 +398,7 @@ public class RushpointHostPlugin extends Plugin {
         return false;
     }
 
-    private void probeUdpBeacons(List<LanEntry> localIfs, Set<String> selfIps, ConcurrentHashMap<String, JSONObject> found) {
+    private void probeUdpBeacons(List<LanEntry> localIfs, Set<String> selfIps, ConcurrentHashMap<String, JSONObject> found, AtomicInteger udpSent, AtomicInteger udpPermErr) {
         byte[] probeBytes = DISCOVERY_PROBE.getBytes(StandardCharsets.UTF_8);
         List<DatagramSocket> sockets = new ArrayList<>();
         try {
@@ -333,7 +409,12 @@ public class RushpointHostPlugin extends Plugin {
                 s.bind(new InetSocketAddress(0));
                 s.setSoTimeout(200);
                 sockets.add(s);
-                try { s.send(new DatagramPacket(probeBytes, probeBytes.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_UDP_PORT)); } catch (IOException ignored) {}
+                try {
+                    s.send(new DatagramPacket(probeBytes, probeBytes.length, InetAddress.getByName("255.255.255.255"), DISCOVERY_UDP_PORT));
+                    udpSent.incrementAndGet();
+                } catch (IOException ex) {
+                    if (ex.getMessage() != null && ex.getMessage().contains("EPERM")) udpPermErr.incrementAndGet();
+                }
             } else {
                 for (LanEntry e : localIfs) {
                     try {
@@ -359,7 +440,10 @@ public class RushpointHostPlugin extends Plugin {
                             for (String t : targets) {
                                 try {
                                     s.send(new DatagramPacket(probeBytes, probeBytes.length, InetAddress.getByName(t), DISCOVERY_UDP_PORT));
-                                } catch (IOException ignored) {}
+                                    udpSent.incrementAndGet();
+                                } catch (IOException ex) {
+                                    if (ex.getMessage() != null && ex.getMessage().contains("EPERM")) udpPermErr.incrementAndGet();
+                                }
                             }
                         }
                     } catch (Exception ignored) {}
@@ -411,7 +495,7 @@ public class RushpointHostPlugin extends Plugin {
         }
     }
 
-    private void scanLocalSubnets(List<LanEntry> localIfs, Set<String> selfIps, int port, String targetCode, ConcurrentHashMap<String, JSONObject> found) {
+    private void scanLocalSubnets(List<LanEntry> localIfs, Set<String> selfIps, int port, String targetCode, ConcurrentHashMap<String, JSONObject> found, AtomicInteger httpErr) {
         Map<String, Network> prefixNets = new HashMap<>();
         for (LanEntry e : localIfs) {
             String p = ipv4Prefix24(e.address);
@@ -431,7 +515,7 @@ public class RushpointHostPlugin extends Plugin {
                 if (selfIps.contains(ip)) continue;
                 pool.execute(() -> {
                     if (stopEarly.get()) return;
-                    JSONObject item = probeHttpHost(ip, port, found, 180, net);
+                    JSONObject item = probeHttpHost(ip, port, found, 180, net, httpErr);
                     if (item != null && !targetCode.isEmpty() && targetCode.equalsIgnoreCase(item.optString("code", ""))) {
                         stopEarly.set(true);
                     }
@@ -445,7 +529,7 @@ public class RushpointHostPlugin extends Plugin {
         pool.shutdownNow();
     }
 
-    private JSONObject probeHttpHost(String ip, int port, ConcurrentHashMap<String, JSONObject> found, int connectTimeoutMs, Network network) {
+    private JSONObject probeHttpHost(String ip, int port, ConcurrentHashMap<String, JSONObject> found, int connectTimeoutMs, Network network, AtomicInteger httpErr) {
         HttpURLConnection conn = null;
         try {
             URL url = new URL("http://" + ip + ":" + port + "/api/server-info");
@@ -492,7 +576,8 @@ public class RushpointHostPlugin extends Plugin {
                 found.put(origin, entry);
                 return entry;
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            if (httpErr != null) httpErr.incrementAndGet();
             return null;
         } finally {
             if (conn != null) conn.disconnect();
@@ -598,6 +683,14 @@ public class RushpointHostPlugin extends Plugin {
 
     @PluginMethod
     public void startServer(PluginCall call) {
+        if (!hasLocalNetworkAccess()) {
+            requestPermissionForAlias("localNetwork", call, "localNetworkCallback");
+            return;
+        }
+        runStartServer(call);
+    }
+
+    private void runStartServer(PluginCall call) {
         int requestedPort = call.getInt("port", DEFAULT_HTTP_PORT);
         if (requestedPort < 0 || requestedPort > 65535) requestedPort = DEFAULT_HTTP_PORT;
 
@@ -1337,7 +1430,7 @@ public class RushpointHostPlugin extends Plugin {
             if (nics == null) return out;
             while (nics.hasMoreElements()) {
                 NetworkInterface nic = nics.nextElement();
-                if (!nic.isUp() || nic.isLoopback() || nic.isVirtual()) continue;
+                if (!nic.isUp() || nic.isLoopback()) continue;
                 String name = nic.getName() == null ? "net" : nic.getName().toLowerCase(Locale.ROOT);
                 if (name.startsWith("rmnet") || name.startsWith("ccmni") || name.startsWith("pdp")
                     || name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("dummy")
@@ -1353,7 +1446,8 @@ public class RushpointHostPlugin extends Plugin {
 
                     int score = 10;
                     if (name.startsWith("ap") || name.startsWith("swlan") || name.startsWith("softap")
-                        || name.startsWith("tether") || name.startsWith("rndis") || name.equals("wlan1") || name.equals("wlan2")) {
+                        || name.startsWith("ap_br_") || name.startsWith("tether") || name.startsWith("rndis")
+                        || name.equals("wlan1") || name.equals("wlan2")) {
                         score = 100;
                     } else if (name.startsWith("wlan") || name.startsWith("wifi")) {
                         score = 80;

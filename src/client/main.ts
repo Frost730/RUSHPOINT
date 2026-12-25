@@ -1370,11 +1370,16 @@ class RushpointApp {
           }
 
           if (!match) {
-            this.showToast(
-              `Could not find room ${code} on this Wi-Fi/Hotspot. Confirm both phones share the same network (not Guest Wi-Fi) or use Mobile Hotspot.`,
-              'error',
-              6000
-            );
+            const diag = this.nativeHost?.getLastLanDiag() ?? '';
+            const msg =
+              diag === 'LOCAL_NET_PERM_DENIED'
+                ? 'Local Network permission denied — enable Nearby Devices / Local Network in App Settings.'
+                : diag.includes('EPERM')
+                  ? 'Android blocked local network access (EPERM) — allow Nearby Devices / Local Network in App Settings.'
+                  : diag === 'NO_WIFI_IFACE'
+                    ? 'No active Wi-Fi or Hotspot interface detected on this phone.'
+                    : `Could not find room ${code} (${diag || 'no reply'}). Install the latest APK on both phones, check router Client Isolation, or try Mobile Hotspot.`;
+            this.showToast(msg, 'error', 7000);
             this.renderMenu();
             return;
           }
