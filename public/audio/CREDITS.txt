@@ -25,3 +25,21 @@ Reload & Mechanical Action Tracks (trimmed & downsampled to 44.1 kHz 16-bit mono
 - rel_pistol_mag_out.wav     : Free Firearms Sound Library (Walther PPQ X_5) by Ben Jaszczak et al. (CC0 1.0)
 - rel_pistol_mag_in.wav      : Free Firearms Sound Library (Walther PPQ X_4) by Ben Jaszczak et al. (CC0 1.0)
 - rel_pistol_slide_drop.wav  : Free Firearms Sound Library (Walther PPQ X_17) by Ben Jaszczak et al. (CC0 1.0)
+
+Footsteps, Impacts, Combat & UI Feedback (CC0 1.0, Kenney & Freesound):
+- step_concrete_1..3.wav     : Kenney "Impact Sounds" (footstep_concrete_000..002, trimmed 32 kHz mono WAV) (CC0 1.0)
+- step_sandstone_1..3.wav    : Kenney "Impact Sounds" (footstep_carpet_000..002, trimmed 32 kHz mono WAV) (CC0 1.0)
+- step_grass_1..3.wav        : Kenney "Impact Sounds" (footstep_grass_000..002, trimmed 32 kHz mono WAV) (CC0 1.0)
+- step_wood_1..2.mp3         : "Footstep_Wood_Heel_1.wav" & "Footstep_Wood_Heel_3.wav" by GiocoSound (CC0 1.0)
+- step_metal_1..2.mp3        : "Footstep_Metal_2.wav" & "Footstep_Metal_3.wav" by GiocoSound (CC0 1.0)
+- sfx_land.wav               : Kenney "Impact Sounds" (impactSoft_heavy_000, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_swap.wav               : Kenney "UI Audio" (switch12, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_hit.wav                : Kenney "Interface Sounds" (tick_001, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_headshot.wav           : Kenney "Impact Sounds" (impactMetal_light_000, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_kill.wav               : Kenney "Interface Sounds" (confirmation_001, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_damage.mp3             : "body_hit.wav" by insanity54 (CC0 1.0)
+- sfx_cd_tick.wav            : Kenney "Interface Sounds" (pluck_001, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_cd_go.wav              : Kenney "Interface Sounds" (confirmation_003, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_victory.wav            : Kenney "Interface Sounds" (confirmation_004, trimmed 32 kHz mono WAV) (CC0 1.0)
+- sfx_defeat.wav             : Kenney "Interface Sounds" (minimize_002, trimmed 32 kHz mono WAV) (CC0 1.0)
+
