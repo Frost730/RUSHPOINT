@@ -103,6 +103,7 @@ export const MAX_BUFFERED_AMOUNT_BYTES = 32 * 1024;
 export const MAX_INPUT_PACKETS_PER_SEC = 100;
 export const MAX_ACTION_PACKETS_PER_SEC = 20;
 export const PING_INTERVAL_MS = 2000;
+export const ACTIVE_PING_INTERVAL_MS = 500;
 
 export const TEAM_NAMES: Record<0 | 1, string> = {
   0: 'Cyan',

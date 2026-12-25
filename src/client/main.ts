@@ -6,7 +6,7 @@ import '@fontsource/ibm-plex-sans/500.css';
 import '@fontsource/ibm-plex-sans/600.css';
 import './styles.css';
 
-import { FFA_COLORS, getPlayerAccentColor, PROTOCOL_VERSION } from '../shared/constants.js';
+import { ACTIVE_PING_INTERVAL_MS, FFA_COLORS, getPlayerAccentColor, PING_INTERVAL_MS, PROTOCOL_VERSION } from '../shared/constants.js';
 import { MAP_LIST, MAPS } from '../shared/maps/index.js';
 import type {
   GameMode,
@@ -82,6 +82,7 @@ class RushpointApp {
   private editorSnap = true;
   private showModePopover = false;
   private showScoreboard = false;
+  private lastScoreboardPingPatch = 0;
   private showPauseMenu = false;
 
   private selfId = 0;
@@ -181,6 +182,7 @@ class RushpointApp {
         }
       },
       onMessage: (msg) => this.handleServerMessage(msg),
+      onRtt: (rtt) => this.patchLivePingCells(rtt),
     });
 
     this.buildStaticShell();
@@ -817,6 +819,7 @@ class RushpointApp {
   }
 
   private renderScreen(): void {
+    this.network.setPingIntervalMs(this.screen === 'playing' ? ACTIVE_PING_INTERVAL_MS : PING_INTERVAL_MS);
     this.renderModeBadge();
     this.hudLayer.classList.toggle('hidden', this.screen !== 'playing');
     this.renderPauseMenu();
@@ -1078,7 +1081,7 @@ class RushpointApp {
               <div class="slot-meta">
                 <span style="color:${pColor.hex};font-weight:600;">${pColor.name}</span>
                 <span>${room.ffaRandomWeapons ? 'RANDOM' : WEAPONS[p.primary].shortName}</span>
-                <span>${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
+                <span data-lobby-ping="${p.id}">${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
                 ${statusTag}
               </div>
             </div>
@@ -1115,7 +1118,7 @@ class RushpointApp {
               <div class="slot-name">${ownerTag} ${escapeHtml(p.name)}${youTag}</div>
               <div class="slot-meta">
                 <span>${WEAPONS[p.primary].shortName}</span>
-                <span>${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
+                <span data-lobby-ping="${p.id}">${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
                 ${statusTag}
               </div>
             </div>
@@ -1517,6 +1520,27 @@ class RushpointApp {
     document.getElementById('btn-res-leave')!.addEventListener('click', () => this.leaveRoom());
   }
 
+  private patchLivePingCells(selfRtt: number): void {
+    if (this.screen === 'lobby' && this.selfId) {
+      const el = this.overlayContainer.querySelector<HTMLElement>(`[data-lobby-ping="${this.selfId}"]`);
+      if (el && selfRtt > 0) {
+        const text = `${selfRtt}ms`;
+        if (el.textContent !== text) el.textContent = text;
+      }
+      return;
+    }
+    if (this.screen === 'playing' && this.showScoreboard && this.room) {
+      for (const p of this.room.players) {
+        const el = this.scoreboardOverlay.querySelector<HTMLElement>(`[data-score-ping="${p.id}"]`);
+        if (!el) continue;
+        const st = this.engine?.liveStats.get(p.id);
+        const val = p.id === this.selfId && selfRtt > 0 ? selfRtt : (st?.ping ?? p.ping);
+        const text = `${val} ms`;
+        if (el.textContent !== text) el.textContent = text;
+      }
+    }
+  }
+
   private renderScoreboard(): void {
     if (!this.showScoreboard || !this.room || this.screen !== 'playing') {
       this.scoreboardOverlay.classList.add('hidden');
@@ -1554,7 +1578,7 @@ class RushpointApp {
                 <td>${WEAPONS[st?.primary ?? p.primary].shortName}</td>
                 <td class="num">${st?.kills ?? 0}</td>
                 <td class="num">${st?.deaths ?? 0}</td>
-                <td class="num">${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : (st?.ping ?? p.ping)} ms</td>
+                <td class="num" data-score-ping="${p.id}">${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : (st?.ping ?? p.ping)} ms</td>
                 <td>${p.connected ? 'Online' : `DC (${p.reconnectLeftSec ?? 0}s)`}</td>
               </tr>`;
               })
@@ -2154,6 +2178,13 @@ class RushpointApp {
     if (this.settings.showPerf) {
       const perfStr = `${d.fps} FPS · ${d.ping} ms`;
       if (c.perf !== perfStr) { c.perf = perfStr; refs.perf.textContent = perfStr; }
+    }
+    if (this.showScoreboard) {
+      const now = performance.now();
+      if (now - this.lastScoreboardPingPatch >= 250) {
+        this.lastScoreboardPingPatch = now;
+        this.patchLivePingCells(d.ping);
+      }
     }
 
     this.lastSelfHp = d.hp;

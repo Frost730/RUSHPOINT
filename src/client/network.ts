@@ -6,6 +6,7 @@ export type ConnStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnec
 export interface NetworkCallbacks {
   onStatus: (status: ConnStatus, info?: string) => void;
   onMessage: (msg: ServerMessage) => void;
+  onRtt?: (rttMs: number) => void;
 }
 
 export class NetworkClient {
@@ -13,6 +14,7 @@ export class NetworkClient {
   private cb: NetworkCallbacks;
   private status: ConnStatus = 'disconnected';
   private pingTimer: number | null = null;
+  private pingIntervalMs = PING_INTERVAL_MS;
   private pingCid = 0;
   private pingSentAt = new Map<number, number>();
   private reconnectTimer: number | null = null;
@@ -83,8 +85,10 @@ export class NetworkClient {
           const sent = this.pingSentAt.get(msg.cid);
           if (sent !== undefined) {
             const rtt = Math.max(1, performance.now() - sent);
-            this.rttMs = this.rttMs === 0 ? Math.round(rtt) : Math.round(this.rttMs * 0.6 + rtt * 0.4);
+            // Lighter smoothing so latency spikes appear promptly during active matches
+            this.rttMs = this.rttMs === 0 ? Math.round(rtt) : Math.round(this.rttMs * 0.4 + rtt * 0.6);
             this.pingSentAt.delete(msg.cid);
+            this.cb.onRtt?.(this.rttMs);
           }
           return;
         }
@@ -164,13 +168,23 @@ export class NetworkClient {
     }
   }
 
+  /** Adjust ping cadence (e.g. 500 ms during active matches, 2000 ms in Lobby/menu). */
+  setPingIntervalMs(ms: number): void {
+    const clamped = Math.max(250, Math.round(ms));
+    if (clamped === this.pingIntervalMs) return;
+    this.pingIntervalMs = clamped;
+    if (this.isOpen()) {
+      this.startPingLoop();
+    }
+  }
+
   private startPingLoop(): void {
     this.stopPingLoop();
     // Measure real end-to-end RTT right away on connect instead of waiting 2 seconds
     this.sendPing();
     this.pingTimer = window.setInterval(() => {
       this.sendPing();
-    }, PING_INTERVAL_MS);
+    }, this.pingIntervalMs);
   }
 
   private stopPingLoop(): void {
