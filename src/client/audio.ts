@@ -49,18 +49,18 @@ type SampleKey =
   | 'sfx_defeat';
 
 const SAMPLE_URLS: Record<SampleKey, string> = {
-  fire_carbine: '/audio/fire_carbine.mp3',
+  fire_carbine: '/audio/fire_carbine.wav',
   fire_smg: '/audio/fire_smg.mp3',
-  fire_shotgun: '/audio/fire_shotgun.mp3',
-  fire_sniper: '/audio/fire_sniper.mp3',
-  fire_pistol: '/audio/fire_pistol.mp3',
+  fire_shotgun: '/audio/fire_shotgun.wav',
+  fire_sniper: '/audio/fire_sniper.wav',
+  fire_pistol: '/audio/fire_pistol.wav',
   rel_carbine_mag_out: '/audio/rel_carbine_mag_out.wav',
   rel_carbine_mag_in: '/audio/rel_carbine_mag_in.wav',
   rel_carbine_bolt_drop: '/audio/rel_carbine_bolt_drop.wav',
   rel_smg_mag_out: '/audio/rel_smg_mag_out.wav',
   rel_smg_mag_in: '/audio/rel_smg_mag_in.wav',
   rel_smg_bolt_lock: '/audio/rel_smg_bolt_lock.wav',
-  rel_shotgun_shells: '/audio/rel_shotgun_shells.mp3',
+  rel_shotgun_shells: '/audio/rel_shotgun_shells.wav',
   rel_shotgun_pump: '/audio/rel_shotgun_pump.wav',
   rel_sniper_mag_out: '/audio/rel_sniper_mag_out.wav',
   rel_sniper_mag_in: '/audio/rel_sniper_mag_in.wav',
@@ -77,16 +77,16 @@ const SAMPLE_URLS: Record<SampleKey, string> = {
   step_grass_1: '/audio/step_grass_1.wav',
   step_grass_2: '/audio/step_grass_2.wav',
   step_grass_3: '/audio/step_grass_3.wav',
-  step_wood_1: '/audio/step_wood_1.mp3',
-  step_wood_2: '/audio/step_wood_2.mp3',
-  step_metal_1: '/audio/step_metal_1.mp3',
-  step_metal_2: '/audio/step_metal_2.mp3',
+  step_wood_1: '/audio/step_wood_1.wav',
+  step_wood_2: '/audio/step_wood_2.wav',
+  step_metal_1: '/audio/step_metal_1.wav',
+  step_metal_2: '/audio/step_metal_2.wav',
   sfx_land: '/audio/sfx_land.wav',
   sfx_swap: '/audio/sfx_swap.wav',
   sfx_hit: '/audio/sfx_hit.wav',
   sfx_headshot: '/audio/sfx_headshot.wav',
   sfx_kill: '/audio/sfx_kill.wav',
-  sfx_damage: '/audio/sfx_damage.mp3',
+  sfx_damage: '/audio/sfx_damage.wav',
   sfx_cd_tick: '/audio/sfx_cd_tick.wav',
   sfx_cd_go: '/audio/sfx_cd_go.wav',
   sfx_victory: '/audio/sfx_victory.wav',
@@ -1183,7 +1183,7 @@ export class SoundEngine {
         this.playBuffer('rel_smg_mag_in', at(0.48), realDest, { gain: 0.92 * sc });
         if (empty) this.playBuffer('rel_smg_bolt_lock', at(0.74), realDest, { gain: 0.92 * sc });
       } else if (weapon === 'shotgun') {
-        this.playBuffer('rel_shotgun_shells', at(0.05), realDest, { gain: 0.48 * sc, rate: 1.65, offsetSec: 0.06, maxDur: total * 0.66, fadeOutSec: 0.06 });
+        this.playBuffer('rel_shotgun_shells', at(0.05), realDest, { gain: 0.56 * sc, rate: 1.65, maxDur: total * 0.66, fadeOutSec: 0.06 });
         this.playBuffer('rel_shotgun_pump', at(0.73), realDest, { gain: 0.94 * sc, maxDur: total * 0.27, fadeOutSec: 0.04 });
       } else if (weapon === 'sniper') {
         this.playBuffer('rel_sniper_mag_out', at(0.24), realDest, { gain: 0.88 * sc });

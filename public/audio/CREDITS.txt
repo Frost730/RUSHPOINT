@@ -3,15 +3,15 @@ RUSHPOINT Offline Weapon Audio — CC0 1.0 Universal (Public Domain) Credits
 All files in this folder are free CC0 / Public Domain audio clips bundled locally
 so RUSHPOINT works 100% offline with zero external runtime requests.
 
-Firing Sounds (Openverse / Freesound, license=cc0):
-- fire_carbine.mp3  : "G36-E Fire" by CS279 (CC0 1.0)
+Firing Sounds (Openverse / Freesound, license=cc0 — trimmed & normalized to -0.9 dB):
+- fire_carbine.wav  : "G36-E Fire" by CS279 (CC0 1.0)
 - fire_smg.mp3      : "Silenced Shot" by magnuswaker (CC0 1.0)
-- fire_shotgun.mp3  : "Shotgun Blast 1" by magnuswaker (CC0 1.0)
-- fire_sniper.mp3   : "Sniper Rifle" by SuperPhat (CC0 1.0)
-- fire_pistol.mp3   : "9mm_gunshot.wav" by mnslugger20 (CC0 1.0)
+- fire_shotgun.wav  : "Shotgun Blast 1" by magnuswaker (CC0 1.0)
+- fire_sniper.wav   : "Sniper Rifle" by SuperPhat (CC0 1.0)
+- fire_pistol.wav   : "9mm_gunshot.wav" by mnslugger20 (CC0 1.0)
 
-Reload & Mechanical Action Tracks (trimmed & downsampled to 44.1 kHz 16-bit mono):
-- rel_shotgun_shells.mp3     : "Shotgun Reload Sound Effects" (4 Shell Reload) by zer0_sol, OpenGameArt.org (CC0 1.0)
+Reload & Mechanical Action Tracks (trimmed & downsampled mono 16-bit WAV):
+- rel_shotgun_shells.wav     : "Shotgun Reload Sound Effects" (4 Shell Reload) by zer0_sol, OpenGameArt.org (CC0 1.0)
 - rel_carbine_mag_out.wav    : Free Firearms Sound Library (AR-15 D_5) by Ben Jaszczak et al. (CC0 1.0)
 - rel_carbine_mag_in.wav     : Free Firearms Sound Library (AR-15 D_4) by Ben Jaszczak et al. (CC0 1.0)
 - rel_carbine_bolt_drop.wav  : Free Firearms Sound Library (AR-15 D_11) by Ben Jaszczak et al. (CC0 1.0)
@@ -30,14 +30,14 @@ Footsteps, Impacts, Combat & UI Feedback (CC0 1.0, Kenney & Freesound):
 - step_concrete_1..3.wav     : Kenney "Impact Sounds" (footstep_concrete_000..002, trimmed 32 kHz mono WAV) (CC0 1.0)
 - step_sandstone_1..3.wav    : Kenney "Impact Sounds" (footstep_carpet_000..002, trimmed 32 kHz mono WAV) (CC0 1.0)
 - step_grass_1..3.wav        : Kenney "Impact Sounds" (footstep_grass_000..002, trimmed 32 kHz mono WAV) (CC0 1.0)
-- step_wood_1..2.mp3         : "Footstep_Wood_Heel_1.wav" & "Footstep_Wood_Heel_3.wav" by GiocoSound (CC0 1.0)
-- step_metal_1..2.mp3        : "Footstep_Metal_2.wav" & "Footstep_Metal_3.wav" by GiocoSound (CC0 1.0)
+- step_wood_1..2.wav         : "Footstep_Wood_Heel_1.wav" & "Footstep_Wood_Heel_3.wav" by GiocoSound (CC0 1.0, trimmed 32 kHz mono WAV)
+- step_metal_1..2.wav        : "Footstep_Metal_2.wav" & "Footstep_Metal_3.wav" by GiocoSound (CC0 1.0, trimmed 32 kHz mono WAV)
 - sfx_land.wav               : Kenney "Impact Sounds" (impactSoft_heavy_000, trimmed 32 kHz mono WAV) (CC0 1.0)
 - sfx_swap.wav               : Kenney "UI Audio" (switch12, trimmed 32 kHz mono WAV) (CC0 1.0)
 - sfx_hit.wav                : Kenney "Interface Sounds" (tick_001, trimmed 32 kHz mono WAV) (CC0 1.0)
 - sfx_headshot.wav           : Kenney "Impact Sounds" (impactMetal_light_000, trimmed 32 kHz mono WAV) (CC0 1.0)
 - sfx_kill.wav               : Kenney "Interface Sounds" (confirmation_001, trimmed 32 kHz mono WAV) (CC0 1.0)
-- sfx_damage.mp3             : "body_hit.wav" by insanity54 (CC0 1.0)
+- sfx_damage.wav             : "body_hit.wav" by insanity54 (CC0 1.0, trimmed 32 kHz mono WAV)
 - sfx_cd_tick.wav            : Kenney "Interface Sounds" (pluck_001, trimmed 32 kHz mono WAV) (CC0 1.0)
 - sfx_cd_go.wav              : Kenney "Interface Sounds" (confirmation_003, trimmed 32 kHz mono WAV) (CC0 1.0)
 - sfx_victory.wav            : Kenney "Interface Sounds" (confirmation_004, trimmed 32 kHz mono WAV) (CC0 1.0)
