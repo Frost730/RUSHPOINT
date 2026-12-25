@@ -1,0 +1,24 @@
+RUSHPOINT Map Surface Textures — Attribution & License
+
+All seamless surface textures in this folder were derived (resized to 512x512 /
+256x256 grayscale WebP and high-key normalized for color tinting) from CC0 1.0
+Universal (Public Domain) PBR material packs published on ambientCG:
+
+- concrete_albedo.webp / concrete_bump.webp
+  Source: ambientCG Concrete047A (CC0 1.0) — https://ambientcg.com/view?id=Concrete047A
+- corrugated_albedo.webp / corrugated_bump.webp
+  Source: ambientCG CorrugatedSteel009 (CC0 1.0) — https://ambientcg.com/view?id=CorrugatedSteel009
+- wood_albedo.webp / wood_bump.webp
+  Source: ambientCG Planks037A (CC0 1.0) — https://ambientcg.com/view?id=Planks037A
+- stucco_albedo.webp / stucco_bump.webp
+  Source: ambientCG Plaster001 (CC0 1.0) — https://ambientcg.com/view?id=Plaster001
+- bricks_albedo.webp / bricks_bump.webp
+  Source: ambientCG Bricks105 (CC0 1.0) — https://ambientcg.com/view?id=Bricks105
+- sandstone_albedo.webp / sandstone_bump.webp
+  Source: ambientCG Ground093C (CC0 1.0) — https://ambientcg.com/view?id=Ground093C
+- metal_albedo.webp / metal_bump.webp
+  Source: ambientCG MetalPlates006 (CC0 1.0) — https://ambientcg.com/view?id=MetalPlates006
+- grass_albedo.webp / grass_bump.webp
+  Source: ambientCG Grass005 (CC0 1.0) — https://ambientcg.com/view?id=Grass005
+- rock_albedo.webp / rock_bump.webp
+  Source: ambientCG Rock029 (CC0 1.0) — https://ambientcg.com/view?id=Rock029

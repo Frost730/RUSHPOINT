@@ -66,34 +66,6 @@ function createGateTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createCrateTexture(baseColor: string): THREE.CanvasTexture {
-  const c = document.createElement('canvas');
-  c.width = 128;
-  c.height = 128;
-  const ctx = c.getContext('2d')!;
-  ctx.fillStyle = baseColor;
-  ctx.fillRect(0, 0, 128, 128);
-  // Subtle slat lines
-  ctx.fillStyle = 'rgba(0,0,0,0.12)';
-  ctx.fillRect(0, 0, 128, 10);
-  ctx.fillRect(0, 118, 128, 10);
-  ctx.fillRect(0, 0, 10, 128);
-  ctx.fillRect(118, 0, 10, 128);
-  ctx.fillRect(0, 40, 128, 4);
-  ctx.fillRect(0, 84, 128, 4);
-  // Diagonal brace
-  ctx.strokeStyle = 'rgba(255,255,255,0.16)';
-  ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.moveTo(14, 14);
-  ctx.lineTo(114, 114);
-  ctx.stroke();
-
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 export function createDecalTexture(text: string, bg: string, fg = '#F7F3E8'): THREE.CanvasTexture {
   const c = document.createElement('canvas');
   c.width = 256;
@@ -171,9 +143,128 @@ export function createClockTexture(bg: string, fg: string): THREE.CanvasTexture 
   return tex;
 }
 
+export type TextureSetId =
+  | 'concrete'
+  | 'corrugated'
+  | 'wood'
+  | 'stucco'
+  | 'bricks'
+  | 'sandstone'
+  | 'metal'
+  | 'grass'
+  | 'rock';
+
+interface MaterialTexConfig {
+  set: TextureSetId;
+  tileM: number;
+  bumpScale: number;
+  roughness: number;
+  metalness: number;
+}
+
+const MATERIAL_TEX_CONFIG: Partial<Record<MaterialTag, MaterialTexConfig>> = {
+  concrete: { set: 'concrete', tileM: 4.2, bumpScale: 0.045, roughness: 0.90, metalness: 0.03 },
+  crate_orange: { set: 'corrugated', tileM: 2.6, bumpScale: 0.085, roughness: 0.58, metalness: 0.24 },
+  crate_teal: { set: 'corrugated', tileM: 2.6, bumpScale: 0.085, roughness: 0.58, metalness: 0.24 },
+  crate_ivory: { set: 'corrugated', tileM: 2.6, bumpScale: 0.085, roughness: 0.62, metalness: 0.20 },
+  crate_coral: { set: 'corrugated', tileM: 2.6, bumpScale: 0.085, roughness: 0.58, metalness: 0.24 },
+  wood: { set: 'wood', tileM: 2.6, bumpScale: 0.055, roughness: 0.86, metalness: 0.02 },
+  stucco: { set: 'stucco', tileM: 3.8, bumpScale: 0.04, roughness: 0.92, metalness: 0.02 },
+  terracotta: { set: 'bricks', tileM: 2.8, bumpScale: 0.075, roughness: 0.86, metalness: 0.03 },
+  sandstone: { set: 'sandstone', tileM: 4.4, bumpScale: 0.05, roughness: 0.94, metalness: 0.01 },
+  metal: { set: 'metal', tileM: 3.2, bumpScale: 0.055, roughness: 0.50, metalness: 0.35 },
+  metal_dark: { set: 'metal', tileM: 3.2, bumpScale: 0.055, roughness: 0.48, metalness: 0.42 },
+  gantry_yellow: { set: 'metal', tileM: 3.4, bumpScale: 0.05, roughness: 0.50, metalness: 0.30 },
+  hull_blue: { set: 'metal', tileM: 4.0, bumpScale: 0.055, roughness: 0.56, metalness: 0.30 },
+  hull_red: { set: 'metal', tileM: 4.0, bumpScale: 0.055, roughness: 0.56, metalness: 0.30 },
+  trim_navy: { set: 'metal', tileM: 3.6, bumpScale: 0.045, roughness: 0.58, metalness: 0.26 },
+  grass: { set: 'grass', tileM: 4.0, bumpScale: 0.05, roughness: 0.96, metalness: 0.01 },
+  rock_red: { set: 'rock', tileM: 4.2, bumpScale: 0.085, roughness: 0.93, metalness: 0.02 },
+};
+
+export function getMaterialTileMeters(mat: MaterialTag): number | null {
+  return MATERIAL_TEX_CONFIG[mat]?.tileM ?? null;
+}
+
+interface LoadedTexPair {
+  map: THREE.Texture | null;
+  bump: THREE.Texture | null;
+}
+
+const sharedTexCache = new Map<TextureSetId, LoadedTexPair>();
+const sharedTexPromises = new Map<TextureSetId, Promise<LoadedTexPair>>();
+const texReadyListeners = new Set<() => void>();
+let allPreloadStarted = false;
+
+const ALL_TEXTURE_SETS: TextureSetId[] = [
+  'concrete', 'corrugated', 'wood', 'stucco', 'bricks', 'sandstone', 'metal', 'grass', 'rock',
+];
+
+function configureRepeat(tex: THREE.Texture, isColor: boolean): THREE.Texture {
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  tex.anisotropy = 4;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function loadTexUrl(url: string, isColor: boolean): Promise<THREE.Texture | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const loader = new THREE.TextureLoader();
+    loader.load(
+      url,
+      (tex) => resolve(configureRepeat(tex, isColor)),
+      undefined,
+      () => resolve(null)
+    );
+  });
+}
+
+function ensureTextureSet(id: TextureSetId): Promise<LoadedTexPair> {
+  const existing = sharedTexCache.get(id);
+  if (existing) return Promise.resolve(existing);
+  const inflight = sharedTexPromises.get(id);
+  if (inflight) return inflight;
+
+  const p = Promise.all([
+    loadTexUrl(`./textures/${id}_albedo.webp`, true),
+    loadTexUrl(`./textures/${id}_bump.webp`, false),
+  ]).then(([map, bump]) => {
+    const pair: LoadedTexPair = { map, bump };
+    sharedTexCache.set(id, pair);
+    sharedTexPromises.delete(id);
+    return pair;
+  });
+  sharedTexPromises.set(id, p);
+  return p;
+}
+
+export function preloadMapTextures(onReady?: () => void): void {
+  if (onReady) texReadyListeners.add(onReady);
+  if (typeof window === 'undefined') return;
+  if (ALL_TEXTURE_SETS.every((id) => sharedTexCache.has(id))) {
+    onReady?.();
+    return;
+  }
+  if (allPreloadStarted) return;
+  allPreloadStarted = true;
+  void Promise.all(ALL_TEXTURE_SETS.map((id) => ensureTextureSet(id))).then(() => {
+    for (const cb of Array.from(texReadyListeners)) cb();
+    texReadyListeners.clear();
+  });
+}
+
 export class MaterialLibrary {
   private cache = new Map<string, THREE.MeshStandardMaterial>();
   private textures: THREE.Texture[] = [];
+  private disposed = false;
+  private enableBump: boolean;
+
+  constructor(enableBump = true) {
+    this.enableBump = enableBump;
+  }
 
   get(mat: MaterialTag, colorOverride?: string): THREE.MeshStandardMaterial {
     const color = colorOverride ?? MATERIAL_COLORS[mat];
@@ -182,6 +273,8 @@ export class MaterialLibrary {
     if (existing) return existing;
 
     let m: THREE.MeshStandardMaterial;
+    const texCfg = MATERIAL_TEX_CONFIG[mat];
+
     if (mat === 'gate_striped') {
       const tex = createGateTexture();
       this.textures.push(tex);
@@ -190,20 +283,6 @@ export class MaterialLibrary {
         flatShading: true,
         roughness: 0.72,
         metalness: 0.08,
-      });
-    } else if (
-      mat === 'crate_orange' ||
-      mat === 'crate_teal' ||
-      mat === 'crate_ivory' ||
-      mat === 'crate_coral'
-    ) {
-      const tex = createCrateTexture(color);
-      this.textures.push(tex);
-      m = new THREE.MeshStandardMaterial({
-        map: tex,
-        flatShading: true,
-        roughness: 0.85,
-        metalness: 0.02,
       });
     } else if (mat === 'water') {
       m = new THREE.MeshStandardMaterial({
@@ -221,13 +300,33 @@ export class MaterialLibrary {
         roughness: 0.15,
         metalness: 0.55,
       });
-    } else if (mat === 'metal' || mat === 'metal_dark' || mat === 'gantry_yellow') {
+    } else if (texCfg) {
+      const cached = sharedTexCache.get(texCfg.set);
       m = new THREE.MeshStandardMaterial({
         color,
-        flatShading: true,
-        roughness: 0.52,
-        metalness: 0.35,
+        map: cached?.map ?? null,
+        bumpMap: this.enableBump ? (cached?.bump ?? null) : null,
+        bumpScale: texCfg.bumpScale,
+        flatShading: false,
+        roughness: texCfg.roughness,
+        metalness: texCfg.metalness,
       });
+      if (!cached && typeof window !== 'undefined') {
+        void ensureTextureSet(texCfg.set).then((pair) => {
+          if (this.disposed) return;
+          let changed = false;
+          if (pair.map && m.map !== pair.map) {
+            m.map = pair.map;
+            changed = true;
+          }
+          if (this.enableBump && pair.bump && m.bumpMap !== pair.bump) {
+            m.bumpMap = pair.bump;
+            m.bumpScale = texCfg.bumpScale;
+            changed = true;
+          }
+          if (changed) m.needsUpdate = true;
+        });
+      }
     } else {
       m = new THREE.MeshStandardMaterial({
         color,
@@ -247,6 +346,7 @@ export class MaterialLibrary {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const m of this.cache.values()) m.dispose();
     this.cache.clear();
     for (const t of this.textures) t.dispose();

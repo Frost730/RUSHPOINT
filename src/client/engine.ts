@@ -470,6 +470,10 @@ export class GameEngine {
     this.decals = [];
   }
 
+  clearMapThumbCache(): void {
+    this.mapThumbCache.clear();
+  }
+
   // Generate actual menu/lobby thumbnail preview images from the real 3D maps!
   renderMapPreview(mapId: MapId): string {
     const cached = this.mapThumbCache.get(mapId);
