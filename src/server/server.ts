@@ -397,11 +397,13 @@ export function createRushpointServer(options: ServerOptions) {
       session.room.handleMessage(session.playerId, msg);
     });
 
-    // Server-driven WebSocket ping/pong for authoritative RTT measurement & zombie-socket cleanup
+    // Server-driven WebSocket ping/pong for zombie-socket cleanup; only populate p.ping
+    // from control-frame pong in LAN mode because online reverse proxies (e.g. Render) can
+    // terminate upstream ws.ping() locally in ~1 ms instead of measuring client RTT.
     ws.on('pong', () => {
       session.isAlive = true;
       session.missedPongs = 0;
-      if (session.lastPingSent > 0 && session.room && session.playerId) {
+      if (mode === 'lan' && session.lastPingSent > 0 && session.room && session.playerId) {
         const p: ServerPlayer | undefined = session.room.players.get(session.playerId);
         if (p) {
           const rtt = Math.max(1, Date.now() - session.lastPingSent);

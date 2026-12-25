@@ -171,11 +171,13 @@ export interface ServerPlayer {
 
   // Edge tracking (guarantees exact single-shot handling)
   lastSeq: number;
+  lastRecvSeq: number;
   lastJumpEdge: number;
   lastReloadEdge: number;
   lastFireEdge: number;
   lastSlot: 0 | 1;
   input: PendingInput;
+  inputQueue: PendingInput[];
   needsResync: boolean;
 
   // Stats
@@ -427,6 +429,8 @@ export class GameRoom {
     p.input.mx = 0;
     p.input.mz = 0;
     p.input.flags = 0;
+    p.inputQueue = [];
+    p.lastRecvSeq = p.lastSeq;
     p.move.vx = 0;
     p.move.vz = 0;
     p.move.sprinting = false;
@@ -503,11 +507,13 @@ export class GameRoom {
       firingFlashTimer: 0,
       shotSeq: 0,
       lastSeq: 0,
+      lastRecvSeq: 0,
       lastJumpEdge: 0,
       lastReloadEdge: 0,
       lastFireEdge: 0,
       lastSlot: 0,
       input: this.createBlankInput(),
+      inputQueue: [],
       needsResync: true,
       kills: 0,
       deaths: 0,
@@ -565,6 +571,7 @@ export class GameRoom {
     // Reset input sequence/edge counters so a refreshed browser starting at seq=1 works immediately.
     this.freezeInput(p);
     p.lastSeq = 0;
+    p.lastRecvSeq = 0;
     p.lastJumpEdge = 0;
     p.lastReloadEdge = 0;
     p.lastFireEdge = 0;
@@ -820,6 +827,9 @@ export class GameRoom {
 
     switch (msg.t) {
       case 'ping': {
+        if (typeof msg.rtt === 'number' && msg.rtt > 0) {
+          p.ping = p.ping === 0 ? msg.rtt : p.ping * 0.65 + msg.rtt * 0.35;
+        }
         this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'pong', cid: msg.cid, st: Date.now() });
         return;
       }
@@ -1041,20 +1051,38 @@ export class GameRoom {
       }
 
       case 'input': {
-        // Store latest sequenced input; edge counters preserve single-shot events
-        if (msg.seq <= p.lastSeq) return;
-        p.input.seq = msg.seq;
-        p.input.mx = msg.mx;
-        p.input.mz = msg.mz;
-        p.input.yaw = wrapAngle(msg.yaw);
-        p.input.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, msg.pitch));
-        p.input.flags = msg.flags;
-        p.input.jEdge = Math.max(p.input.jEdge, msg.jEdge);
-        p.input.rEdge = Math.max(p.input.rEdge, msg.rEdge);
-        p.input.fEdge = Math.max(p.input.fEdge, msg.fEdge);
-        p.input.slot = msg.slot;
-        p.input.rTick = msg.rTick;
-        p.lastSeq = msg.seq;
+        // Reject stale/duplicate sequence numbers cleanly
+        if (msg.seq <= p.lastRecvSeq) return;
+        p.lastRecvSeq = msg.seq;
+        const item: PendingInput = {
+          seq: msg.seq,
+          mx: msg.mx,
+          mz: msg.mz,
+          yaw: wrapAngle(msg.yaw),
+          pitch: Math.max(-MAX_PITCH, Math.min(MAX_PITCH, msg.pitch)),
+          flags: msg.flags,
+          jEdge: msg.jEdge,
+          rEdge: msg.rEdge,
+          fEdge: msg.fEdge,
+          slot: msg.slot,
+          rTick: msg.rTick,
+        };
+        if (this.phase !== 'playing' && this.phase !== 'sudden_death') {
+          p.input = item;
+          p.inputQueue = [];
+          p.lastSeq = item.seq;
+          return;
+        }
+        // Buffer short jitter bursts so TCP packet bunching doesn't drop/overwrite movement ticks.
+        p.inputQueue.push(item);
+        const MAX_INPUT_QUEUE = 6;
+        while (p.inputQueue.length > MAX_INPUT_QUEUE) {
+          const dropped = p.inputQueue.shift()!;
+          p.input.jEdge = Math.max(p.input.jEdge, dropped.jEdge);
+          p.input.rEdge = Math.max(p.input.rEdge, dropped.rEdge);
+          p.input.fEdge = Math.max(p.input.fEdge, dropped.fEdge);
+          p.lastSeq = Math.max(p.lastSeq, dropped.seq);
+        }
         return;
       }
     }
@@ -1099,6 +1127,8 @@ export class GameRoom {
       p.input.mx = 0;
       p.input.mz = 0;
       p.input.flags = 0;
+      p.inputQueue = [];
+      p.lastRecvSeq = p.lastSeq;
       p.lastJumpEdge = p.input.jEdge;
       p.lastReloadEdge = p.input.rEdge;
       p.lastFireEdge = p.input.fEdge;
@@ -1461,6 +1491,22 @@ export class GameRoom {
           const wep = WEAPONS[this.getActiveWeaponId(p)];
           p.ammo[p.activeSlot] = wep.magSize;
         }
+      }
+
+      if (p.connected && p.inputQueue.length > 0) {
+        const nextInp = p.inputQueue.shift()!;
+        p.input.seq = nextInp.seq;
+        p.input.mx = nextInp.mx;
+        p.input.mz = nextInp.mz;
+        p.input.yaw = nextInp.yaw;
+        p.input.pitch = nextInp.pitch;
+        p.input.flags = nextInp.flags;
+        p.input.jEdge = Math.max(p.input.jEdge, nextInp.jEdge);
+        p.input.rEdge = Math.max(p.input.rEdge, nextInp.rEdge);
+        p.input.fEdge = Math.max(p.input.fEdge, nextInp.fEdge);
+        p.input.slot = nextInp.slot;
+        p.input.rTick = nextInp.rTick;
+        p.lastSeq = nextInp.seq;
       }
 
       const inp = p.connected ? p.input : this.createBlankInput();

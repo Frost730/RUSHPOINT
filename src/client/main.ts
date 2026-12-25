@@ -1440,7 +1440,7 @@ class RushpointApp {
               <div class="slot-meta">
                 <span style="color:${pColor.hex};font-weight:600;">${pColor.name}</span>
                 <span>${room.ffaRandomWeapons ? 'RANDOM' : WEAPONS[p.primary].shortName}</span>
-                <span>${p.connected ? `${p.ping}ms` : 'DC'}</span>
+                <span>${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
                 ${statusTag}
               </div>
             </div>
@@ -1477,7 +1477,7 @@ class RushpointApp {
               <div class="slot-name">${ownerTag} ${escapeHtml(p.name)}${youTag}</div>
               <div class="slot-meta">
                 <span>${WEAPONS[p.primary].shortName}</span>
-                <span>${p.connected ? `${p.ping}ms` : 'DC'}</span>
+                <span>${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
                 ${statusTag}
               </div>
             </div>
@@ -1945,7 +1945,7 @@ class RushpointApp {
                 <td>${WEAPONS[st?.primary ?? p.primary].shortName}</td>
                 <td class="num">${st?.kills ?? 0}</td>
                 <td class="num">${st?.deaths ?? 0}</td>
-                <td class="num">${st?.ping ?? p.ping} ms</td>
+                <td class="num">${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : (st?.ping ?? p.ping)} ms</td>
                 <td>${p.connected ? 'Online' : `DC (${p.reconnectLeftSec ?? 0}s)`}</td>
               </tr>`;
               })
