@@ -2546,6 +2546,14 @@ class RushpointApp {
     if (this.nativeHost?.isHosting()) {
       this.network.close();
       void this.stopAndroidHostIfActive();
+    } else if (this.isAndroidApp && this.nativeHost) {
+      const host = this.nativeHost;
+      // Allow the leave_room frame to flush before clearing local Wi-Fi process binding.
+      window.setTimeout(() => {
+        if (this.screen === 'menu' && !this.nativeHost?.isHosting()) {
+          void host.bindNetworkForOrigin(null);
+        }
+      }, 150);
     }
     clearSession();
     this.room = null;

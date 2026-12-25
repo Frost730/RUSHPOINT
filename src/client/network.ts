@@ -38,7 +38,17 @@ export class NetworkClient {
 
   /** Override remote server origin (used by Capacitor Android to join a host phone or Render). */
   setTargetOrigin(origin: string | null): void {
-    this.targetOrigin = origin ? origin.replace(/\/+$/, '') : null;
+    const normalized = origin ? origin.replace(/\/+$/, '') : null;
+    if (normalized !== this.targetOrigin) {
+      this.targetOrigin = normalized;
+      // Close any stale socket tied to the previous origin so connect() dials the new target.
+      if (this.ws) {
+        this.manualClose = true;
+        this.stopPingLoop();
+        try { this.ws.close(1000, 'Origin changed'); } catch { /* noop */ }
+        this.ws = null;
+      }
+    }
   }
 
   getTargetOrigin(): string | null {

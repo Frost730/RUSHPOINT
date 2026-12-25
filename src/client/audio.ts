@@ -175,8 +175,12 @@ export class SoundEngine {
         this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
       }
     }
-    if (this.menuAudio && !this.menuAudio.paused && this.menuFadeTimer === null) {
-      this.menuAudio.volume = this.getTargetMenuVolume();
+    if (this.menuAudio) {
+      if (this.volume <= 0.005 || this.menuAudio.paused || this.menuFadeTimer !== null) {
+        this.syncMenuMusic();
+      } else {
+        this.menuAudio.volume = this.getTargetMenuVolume();
+      }
     }
   }
 
