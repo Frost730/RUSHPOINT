@@ -189,7 +189,11 @@ export function parseClientMessage(raw: unknown): { ok: true; msg: ClientMessage
 
     case 'ping': {
       const cid = typeof o.cid === 'number' && Number.isFinite(o.cid) ? Math.floor(o.cid) : 0;
-      return { ok: true, msg: { v: PROTOCOL_VERSION, t, cid } };
+      const rtt =
+        typeof o.rtt === 'number' && Number.isFinite(o.rtt) && o.rtt > 0
+          ? Math.min(5000, Math.round(o.rtt))
+          : undefined;
+      return { ok: true, msg: rtt !== undefined ? { v: PROTOCOL_VERSION, t, cid, rtt } : { v: PROTOCOL_VERSION, t, cid } };
     }
 
     case 'input': {

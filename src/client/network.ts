@@ -83,7 +83,7 @@ export class NetworkClient {
           const sent = this.pingSentAt.get(msg.cid);
           if (sent !== undefined) {
             const rtt = Math.max(1, performance.now() - sent);
-            this.rttMs = this.rttMs === 0 ? rtt : Math.round(this.rttMs * 0.6 + rtt * 0.4);
+            this.rttMs = this.rttMs === 0 ? Math.round(rtt) : Math.round(this.rttMs * 0.6 + rtt * 0.4);
             this.pingSentAt.delete(msg.cid);
           }
           return;
@@ -149,17 +149,27 @@ export class NetworkClient {
     this.cb.onStatus(s, info);
   }
 
+  private sendPing(): void {
+    if (!this.isOpen()) return;
+    const cid = ++this.pingCid;
+    this.pingSentAt.set(cid, performance.now());
+    if (this.pingSentAt.size > 10) {
+      const firstKey = this.pingSentAt.keys().next().value;
+      if (firstKey !== undefined) this.pingSentAt.delete(firstKey);
+    }
+    if (this.rttMs > 0) {
+      this.send({ v: PROTOCOL_VERSION, t: 'ping', cid, rtt: Math.round(this.rttMs) });
+    } else {
+      this.send({ v: PROTOCOL_VERSION, t: 'ping', cid });
+    }
+  }
+
   private startPingLoop(): void {
     this.stopPingLoop();
+    // Measure real end-to-end RTT right away on connect instead of waiting 2 seconds
+    this.sendPing();
     this.pingTimer = window.setInterval(() => {
-      if (!this.isOpen()) return;
-      const cid = ++this.pingCid;
-      this.pingSentAt.set(cid, performance.now());
-      if (this.pingSentAt.size > 10) {
-        const firstKey = this.pingSentAt.keys().next().value;
-        if (firstKey !== undefined) this.pingSentAt.delete(firstKey);
-      }
-      this.send({ v: PROTOCOL_VERSION, t: 'ping', cid });
+      this.sendPing();
     }, PING_INTERVAL_MS);
   }
 

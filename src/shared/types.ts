@@ -296,7 +296,7 @@ export type ClientMessage =
   | { v: number; t: 'map_loaded'; matchId: number }
   | { v: number; t: 'rematch' }
   | { v: number; t: 'change_map' }
-  | { v: number; t: 'ping'; cid: number }
+  | { v: number; t: 'ping'; cid: number; rtt?: number }
   | {
       v: number;
       t: 'input';

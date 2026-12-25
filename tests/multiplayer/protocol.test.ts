@@ -1006,6 +1006,81 @@ describe('Production multiplayer protocol tests', () => {
       await srv.stop();
     }
   });
+
+  it('queues burst inputs without dropping movement ticks and tracks app-level RTT in online mode', async () => {
+    const srv = createRushpointServer({
+      mode: 'online',
+      port: 0,
+      maxRooms: 1,
+      clientDistDir: path.resolve(process.cwd(), 'dist', 'client'),
+    });
+    const { port } = await srv.start();
+    const wsUrl = `ws://127.0.0.1:${port}/ws`;
+    const clients: TestClient[] = [];
+    try {
+      const host = await connectClient(wsUrl, 'H1');
+      const guest = await connectClient(wsUrl, 'G1');
+      clients.push(host, guest);
+      const hj = host.waitFor((m) => m.t === 'joined');
+      host.send({ v: PROTOCOL_VERSION, t: 'create_room', name: 'H1', mapId: 'net-yard', teamSize: 1 });
+      await hj;
+      const code = host.room!.code;
+      const gj = guest.waitFor((m) => m.t === 'joined');
+      guest.send({ v: PROTOCOL_VERSION, t: 'join_room', code, name: 'G1' });
+      await gj;
+      await host.waitFor((m) => m.t === 'room_state' && m.room.players.length === 2);
+
+      const room = srv.roomManager.rooms.get(code)!;
+      const p1 = Array.from(room.players.values()).find((p) => p.name === 'H1')!;
+      const p2 = Array.from(room.players.values()).find((p) => p.name === 'G1')!;
+      room.phase = 'playing';
+      p1.alive = true;
+      p1.move.x = -16; p1.move.y = 0; p1.move.z = 0; p1.move.grounded = true;
+      p2.alive = true;
+      p2.move.x = 16; p2.move.y = 0; p2.move.z = 0; p2.move.grounded = true;
+
+      // App-level ping carries true end-to-end RTT (not overwritten by proxy pong in online mode)
+      room.handleMessage(p1.id, { v: PROTOCOL_VERSION, t: 'ping', cid: 1, rtt: 118 });
+      assert.equal(Math.round(p1.ping), 118, 'Expected server p.ping to record app-level RTT');
+      assert.equal(room.buildRoomState().players.find((p) => p.id === p1.id)!.ping, 118);
+
+      // Simulate TCP jitter burst: 2 movement inputs arrive before 1 server tick runs
+      const startX = p1.move.x;
+      const startZ = p1.move.z;
+      room.handleMessage(p1.id, {
+        v: PROTOCOL_VERSION, t: 'input', seq: 1, mx: 1, mz: 0, yaw: 0, pitch: 0,
+        flags: 0, jEdge: 0, rEdge: 0, fEdge: 0, slot: 0, rTick: 0,
+      });
+      room.handleMessage(p1.id, {
+        v: PROTOCOL_VERSION, t: 'input', seq: 2, mx: 1, mz: 0, yaw: 0, pitch: 0,
+        flags: 0, jEdge: 0, rEdge: 0, fEdge: 0, slot: 0, rTick: 0,
+      });
+      assert.equal(p1.inputQueue.length, 2, 'Expected both burst inputs queued');
+      room.tick(1 / 30);
+      assert.equal(p1.lastSeq, 1, 'Tick 1 must process seq 1 first instead of overwriting it');
+      assert.equal(p1.inputQueue.length, 1);
+      const after1Dist = Math.hypot(p1.move.x - startX, p1.move.z - startZ);
+      room.tick(1 / 30);
+      assert.equal(p1.lastSeq, 2, 'Tick 2 must process seq 2 sequentially');
+      assert.equal(p1.inputQueue.length, 0);
+      const after2Dist = Math.hypot(p1.move.x - startX, p1.move.z - startZ);
+      assert.ok(after2Dist > after1Dist, 'Both queued ticks must advance player position');
+
+      // Queue stays bounded at 6 under large bursts and folds dropped edge counters forward
+      for (let s = 3; s <= 10; s++) {
+        room.handleMessage(p1.id, {
+          v: PROTOCOL_VERSION, t: 'input', seq: s, mx: 1, mz: 0, yaw: 0, pitch: 0,
+          flags: 0, jEdge: s === 3 ? 1 : 0, rEdge: 0, fEdge: 0, slot: 0, rTick: 0,
+        });
+      }
+      assert.equal(p1.inputQueue.length, 6, 'Queue must stay capped at 6 ticks');
+      assert.equal(p1.input.jEdge, 1, 'Dropped input jump edge must be folded forward');
+      assert.equal(p1.lastSeq, 4, 'Dropped seqs must advance lastSeq so client reconciles');
+    } finally {
+      await Promise.all(clients.map((c) => c.close()));
+      await srv.stop();
+    }
+  });
 });
 
 // Keep TARGET_SCORES imported cleanly

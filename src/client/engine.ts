@@ -17,6 +17,8 @@ import {
   PF_SPRINT,
   PROTOCOL_VERSION,
   SERVER_DT,
+  SERVER_TICK_RATE,
+  SNAPSHOT_RATE,
   uqAng,
   uqPos,
 } from '../shared/constants.js';
@@ -181,6 +183,9 @@ export class GameEngine {
   private prevSelfX = 0;
   private prevSelfY = 0;
   private prevSelfZ = 0;
+  private predErrX = 0;
+  private predErrY = 0;
+  private predErrZ = 0;
   private selfCoyoteTimer = 0;
   private selfJumpBufferTimer = 0;
   private selfFireSprintTimer = 0;
@@ -213,6 +218,9 @@ export class GameEngine {
   private inputAccum = 0;
   private pendingMoves: PendingMove[] = [];
   private snapshotClock: Array<{ time: number; tick: number }> = [];
+  private serverTimeOffsetMs: number | null = null;
+  private lastSnapArrivalMs = 0;
+  private snapJitterMs = 0;
   private lastSeenServerTick = 0;
   private lastMatchId = -1;
   private inMatchMode = false;
@@ -651,6 +659,9 @@ export class GameEngine {
       this.audio.stopShotAction();
       this.input.setActive(false, false);
       this.pendingMoves = [];
+      this.predErrX = 0;
+      this.predErrY = 0;
+      this.predErrZ = 0;
       for (const a of this.actors.values()) {
         a.model.group.visible = false;
       }
@@ -666,15 +677,26 @@ export class GameEngine {
     this.gameMode = mode;
     this.pendingMoves = [];
     this.snapshotClock = [];
+    this.serverTimeOffsetMs = null;
+    this.lastSnapArrivalMs = 0;
+    this.snapJitterMs = 0;
+    this.predErrX = 0;
+    this.predErrY = 0;
+    this.predErrZ = 0;
     this.loadMap(mapId, mode === 'ffa' ? 4 : teamSize);
     this.audio.unlock();
     // Acknowledge map loaded immediately once Three.js world is built
     this.network.send({ v: PROTOCOL_VERSION, t: 'map_loaded', matchId });
   }
 
+  private getAdaptiveRenderDelayMs(): number {
+    const expectedSnapMs = 1000 / SNAPSHOT_RATE;
+    return Math.max(120, Math.min(260, expectedSnapMs * 1.8 + this.snapJitterMs * 2.2));
+  }
+
   private getRenderedServerTick(nowMs: number): number {
     if (this.snapshotClock.length === 0) return Math.max(0, this.lastSeenServerTick - 1);
-    const renderTime = nowMs - 105; // Matches exact remote interpolation jitter buffer!
+    const renderTime = nowMs - this.getAdaptiveRenderDelayMs(); // Matches exact adaptive remote jitter buffer!
     let c0 = this.snapshotClock[0];
     let c1 = this.snapshotClock[this.snapshotClock.length - 1];
     if (renderTime <= c0.time) {
@@ -710,9 +732,33 @@ export class GameEngine {
     this.timeLeftSec = msg.tl;
     this.suddenDeathLeftSec = msg.sd;
     const nowMs = performance.now();
-    this.snapshotClock.push({ time: nowMs, tick: msg.tick });
-    if (this.snapshotClock.length > 20) {
-      this.snapshotClock.shift();
+    const expectedSnapMs = 1000 / SNAPSHOT_RATE;
+    if (this.lastSnapArrivalMs > 0) {
+      const arrivalDelta = nowMs - this.lastSnapArrivalMs;
+      if (arrivalDelta > 0 && arrivalDelta < 500) {
+        const dev = Math.abs(arrivalDelta - expectedSnapMs);
+        this.snapJitterMs = this.snapJitterMs === 0 ? dev : this.snapJitterMs * 0.8 + dev * 0.2;
+      }
+    }
+    this.lastSnapArrivalMs = nowMs;
+
+    // Map snapshot server tick onto local monotonic clock so TCP arrival bursts never collapse sample spans
+    const serverMs = msg.tick * (1000 / SERVER_TICK_RATE);
+    const rawOffset = nowMs - serverMs;
+    if (this.serverTimeOffsetMs === null || Math.abs(rawOffset - this.serverTimeOffsetMs) > 600) {
+      this.serverTimeOffsetMs = rawOffset;
+    } else {
+      const k = rawOffset < this.serverTimeOffsetMs ? 0.12 : 0.025;
+      this.serverTimeOffsetMs += (rawOffset - this.serverTimeOffsetMs) * k;
+    }
+    const sampleTimeMs = serverMs + this.serverTimeOffsetMs;
+
+    const lastClk = this.snapshotClock[this.snapshotClock.length - 1];
+    if (!lastClk || msg.tick > lastClk.tick) {
+      this.snapshotClock.push({ time: sampleTimeMs, tick: msg.tick });
+      if (this.snapshotClock.length > 24) {
+        this.snapshotClock.shift();
+      }
     }
 
     for (const tuple of msg.p) {
@@ -803,6 +849,9 @@ export class GameEngine {
           this.selfPredictReloadTimer = 0;
           this.smoothEyeHeight = getEyeHeight(this.selfMove.crouching);
           this.lastCamFootY = y;
+          this.predErrX = 0;
+          this.predErrY = 0;
+          this.predErrZ = 0;
           this.input.slot = 0; // Sync weapon slot back to newly assigned primary on respawn!
           this.input.setOrientation(yaw, pitch);
           this.pendingMoves = [];
@@ -841,7 +890,7 @@ export class GameEngine {
           }
           const errXZ = Math.hypot(authState.x - this.selfMove.x, authState.z - this.selfMove.z);
           const errY = Math.abs(authState.y - this.selfMove.y);
-          if (errXZ > 1.5 || errY > 1.8) {
+          if (errXZ > 1.8 || errY > 2.0) {
             this.selfMove.x = authState.x;
             this.selfMove.y = authState.y;
             this.selfMove.z = authState.z;
@@ -852,17 +901,27 @@ export class GameEngine {
             this.selfMove.vy = authState.vy;
             this.selfMove.vz = authState.vz;
             this.lastCamFootY = authState.y;
-          } else {
-            if (errXZ > 0.08) {
-              this.selfMove.x = THREE.MathUtils.lerp(this.selfMove.x, authState.x, 0.35);
-              this.selfMove.z = THREE.MathUtils.lerp(this.selfMove.z, authState.z, 0.35);
-              this.selfMove.vx = THREE.MathUtils.lerp(this.selfMove.vx, authState.vx, 0.35);
-              this.selfMove.vz = THREE.MathUtils.lerp(this.selfMove.vz, authState.vz, 0.35);
-            }
-            if (errY > 0.14) {
-              this.selfMove.y = THREE.MathUtils.lerp(this.selfMove.y, authState.y, 0.28);
-              this.selfMove.vy = THREE.MathUtils.lerp(this.selfMove.vy, authState.vy, 0.4);
-            }
+            this.predErrX = 0;
+            this.predErrY = 0;
+            this.predErrZ = 0;
+          } else if (errXZ > 0.04 || errY > 0.06) {
+            // Shift physics to exact authoritative state and absorb visual delta into predErr for smooth decay
+            const corrX = authState.x - this.selfMove.x;
+            const corrY = authState.y - this.selfMove.y;
+            const corrZ = authState.z - this.selfMove.z;
+            this.predErrX = Math.max(-1.5, Math.min(1.5, this.predErrX - corrX));
+            this.predErrY = Math.max(-1.5, Math.min(1.5, this.predErrY - corrY));
+            this.predErrZ = Math.max(-1.5, Math.min(1.5, this.predErrZ - corrZ));
+            this.selfMove.x = authState.x;
+            this.selfMove.y = authState.y;
+            this.selfMove.z = authState.z;
+            this.prevSelfX += corrX;
+            this.prevSelfY += corrY;
+            this.prevSelfZ += corrZ;
+            this.lastCamFootY += corrY;
+            this.selfMove.vx = authState.vx;
+            this.selfMove.vy = authState.vy;
+            this.selfMove.vz = authState.vz;
           }
           this.selfMove.grounded = authState.grounded;
           this.selfMove.crouching = authState.crouching;
@@ -880,6 +939,9 @@ export class GameEngine {
           this.prevSelfZ = z;
           this.lastCamFootY = y;
           this.smoothEyeHeight = getEyeHeight(this.selfMove.crouching);
+          this.predErrX = 0;
+          this.predErrY = 0;
+          this.predErrZ = 0;
         }
       } else {
         let actor = this.actors.get(id);
@@ -895,11 +957,14 @@ export class GameEngine {
           actor = { id, name, team, colorHex: wantHex, model, samples: [], stepAccum: 0, lastX: x, lastZ: z, smoothSpeed: 0, wasReloading: false };
           this.actors.set(id, actor);
         }
-        actor.samples.push({
-          time: nowMs,
-          x, y, z, yaw, pitch, hp, flags, weaponId, ammo, maxAmmo, respawnSec: respawnDs / 10, kills, deaths, ping,
-        });
-        while (actor.samples.length > 8 || (actor.samples.length > 1 && nowMs - actor.samples[0].time > 600)) {
+        const lastSample = actor.samples[actor.samples.length - 1];
+        if (!lastSample || sampleTimeMs > lastSample.time) {
+          actor.samples.push({
+            time: sampleTimeMs,
+            x, y, z, yaw, pitch, hp, flags, weaponId, ammo, maxAmmo, respawnSec: respawnDs / 10, kills, deaths, ping,
+          });
+        }
+        while (actor.samples.length > 12 || (actor.samples.length > 2 && sampleTimeMs - actor.samples[0].time > 1000)) {
           actor.samples.shift();
         }
       }
@@ -1396,8 +1461,16 @@ export class GameEngine {
     const shakeX = settings.reducedMotion ? 0 : (Math.random() - 0.5) * this.cameraShake;
     const shakeY = settings.reducedMotion ? 0 : (Math.random() - 0.5) * this.cameraShake;
 
+    const errDecay = Math.exp(-16 * dt);
+    this.predErrX *= errDecay;
+    this.predErrY *= errDecay;
+    this.predErrZ *= errDecay;
+    if (Math.abs(this.predErrX) < 0.001) this.predErrX = 0;
+    if (Math.abs(this.predErrY) < 0.001) this.predErrY = 0;
+    if (Math.abs(this.predErrZ) < 0.001) this.predErrZ = 0;
+
     if (this.selfAlive) {
-      this.camera.position.set(renX + shakeX, eyeY + shakeY, renZ);
+      this.camera.position.set(renX + this.predErrX + shakeX, eyeY + this.predErrY + shakeY, renZ + this.predErrZ);
       this.camera.rotation.set(this.input.pitch, this.input.yaw, 0);
     } else {
       // Collision-aware death camera so dying next to a wall never clips outside the map
@@ -1451,8 +1524,8 @@ export class GameEngine {
       this.selfReloadPct
     );
 
-    // Interpolate remote players with small jitter buffer (~100 ms behind now)
-    const renderTime = nowMs - 105;
+    // Interpolate remote players on a server-tick timeline with adaptive jitter buffer & brief capped extrapolation
+    const renderTime = nowMs - this.getAdaptiveRenderDelayMs();
     const camPos = this.camera.position;
 
     for (const actor of this.actors.values()) {
@@ -1465,14 +1538,23 @@ export class GameEngine {
 
       let s0 = samples[0];
       let s1 = samples[samples.length - 1];
-      for (let i = 0; i < samples.length - 1; i++) {
-        if (samples[i].time <= renderTime && samples[i + 1].time >= renderTime) {
-          s0 = samples[i];
-          s1 = samples[i + 1];
-          break;
+      let extrapMs = 0;
+      if (renderTime > s1.time) {
+        if (samples.length >= 2) {
+          s0 = samples[samples.length - 2];
+          extrapMs = Math.min(80, renderTime - s1.time);
+        } else {
+          s0 = s1;
+        }
+      } else {
+        for (let i = 0; i < samples.length - 1; i++) {
+          if (samples[i].time <= renderTime && samples[i + 1].time >= renderTime) {
+            s0 = samples[i];
+            s1 = samples[i + 1];
+            break;
+          }
         }
       }
-      if (renderTime > s1.time) s0 = s1;
 
       const span = s1.time - s0.time;
       const t = span > 1 ? Math.max(0, Math.min(1, (renderTime - s0.time) / span)) : 1;
@@ -1480,9 +1562,21 @@ export class GameEngine {
       const s1Alive = (s1.flags & PF_ALIVE) !== 0;
       // Snap instantly across deaths, respawns, or large teleports instead of lerping through walls
       const teleported = s0Alive !== s1Alive || Math.hypot(s1.x - s0.x, s1.z - s0.z) > 6.0;
-      const ix = teleported ? s1.x : THREE.MathUtils.lerp(s0.x, s1.x, t);
-      const iy = teleported ? s1.y : THREE.MathUtils.lerp(s0.y, s1.y, t);
-      const iz = teleported ? s1.z : THREE.MathUtils.lerp(s0.z, s1.z, t);
+      let ix = teleported ? s1.x : THREE.MathUtils.lerp(s0.x, s1.x, t);
+      let iy = teleported ? s1.y : THREE.MathUtils.lerp(s0.y, s1.y, t);
+      let iz = teleported ? s1.z : THREE.MathUtils.lerp(s0.z, s1.z, t);
+      if (extrapMs > 0 && !teleported && span >= 16) {
+        const vx = ((s1.x - s0.x) / span) * 1000;
+        const vy = ((s1.y - s0.y) / span) * 1000;
+        const vz = ((s1.z - s0.z) / span) * 1000;
+        const hSpd = Math.hypot(vx, vz);
+        if (hSpd <= 10.5) {
+          const es = extrapMs / 1000;
+          ix += vx * es;
+          iy += Math.max(-10, Math.min(10, vy)) * es;
+          iz += vz * es;
+        }
+      }
       // Shortest-angle yaw lerp
       let dyaw = s1.yaw - s0.yaw;
       while (dyaw > Math.PI) dyaw -= Math.PI * 2;
