@@ -67,7 +67,6 @@ class RushpointApp {
   private androidHostAddr = (() => {
     try { return localStorage.getItem('rushpoint_last_lan_host') || ''; } catch { return ''; }
   })();
-  private androidShowManualIp = false;
   private androidScanning = false;
   private androidDiscoveredRooms: DiscoveredLanRoom[] = [];
   private nativeHost: NativeHostController | null = null;
@@ -917,9 +916,8 @@ class RushpointApp {
         if (!room) return;
         if (!room.code) {
           this.androidHostAddr = room.origin;
-          this.androidShowManualIp = true;
-          this.renderMenu();
           this.showToast(`Selected ${room.ip}:${room.port} — enter the 6-character room code.`, 'info', 3000);
+          (document.getElementById('input-room-code') as HTMLInputElement | null)?.focus();
           return;
         }
         const nickInput = document.getElementById('input-nick') as HTMLInputElement | null;
@@ -1142,14 +1140,6 @@ class RushpointApp {
                   <button class="btn btn-primary" id="btn-do-join" type="button">Join</button>
                 </div>
               </div>
-              <button class="lan-manual-toggle" id="btn-toggle-manual-ip" type="button">${this.androidShowManualIp ? 'Hide manual IP' : 'Manual IP / Invite link'}</button>
-              ${
-                this.androidShowManualIp
-                  ? `<div style="margin-top:6px;">
-                      <input id="input-host-addr" class="text-input" type="text" placeholder="192.168.43.1:3000 or invite URL" value="${escapeAttr(this.androidHostAddr)}" />
-                    </div>`
-                  : ''
-              }
             `
                 : this.joinModeExpanded
                 ? `
@@ -1220,19 +1210,11 @@ class RushpointApp {
 
     if (this.isAndroidApp && this.androidConnMode === 'join-local') {
       const codeInput = document.getElementById('input-room-code') as HTMLInputElement;
-      const hostInput = document.getElementById('input-host-addr') as HTMLInputElement | null;
       codeInput.addEventListener('input', () => {
         this.pendingJoinCode = codeInput.value.toUpperCase();
       });
-      hostInput?.addEventListener('input', () => {
-        this.androidHostAddr = hostInput.value;
-      });
       document.getElementById('btn-scan-lan')?.addEventListener('click', () => {
         void this.scanNearbyLanRooms();
-      });
-      document.getElementById('btn-toggle-manual-ip')?.addEventListener('click', () => {
-        this.androidShowManualIp = !this.androidShowManualIp;
-        this.renderMenu();
       });
 
       this.bindLanRoomCards();
@@ -1247,32 +1229,10 @@ class RushpointApp {
         btn.disabled = true;
         this.engine?.audio.unlock();
         try {
-          const mod = await import('./nativeHost.js');
-          // 1) If user explicitly opened Manual IP / pasted an invite URL, honor it first
-          const manualRaw = this.androidShowManualIp && hostInput ? hostInput.value.trim() : '';
-          if (manualRaw) {
-            const parsed = mod.parseHostTargetInput(manualRaw);
-            if (!parsed) {
-              this.showToast('Enter a valid host IP (e.g. 192.168.43.1:3000) or invite URL.', 'error');
-              hostInput?.focus();
-              return;
-            }
-            const code = parsed.roomCode ? normalizeRoomCode(parsed.roomCode) : normalizeRoomCode(codeInput.value);
-            if (!code) {
-              this.showToast('Enter a valid 6-character room code (no 0, O, 1, or I).', 'error');
-              codeInput.focus();
-              return;
-            }
-            codeInput.value = code;
-            btn.textContent = 'Joining...';
-            await this.connectAndJoinLocal(parsed.origin, code, name);
-            return;
-          }
-
-          // 2) Room-code-only automatic discovery on same Wi-Fi or Hotspot
+          // Room-code-only automatic discovery on same Wi-Fi or Hotspot
           const code = normalizeRoomCode(codeInput.value);
           if (!code) {
-            this.showToast('Enter a valid 6-character room code (or tap a Nearby Room above).', 'error');
+            this.showToast('Enter a valid 6-character room code (or tap a Nearby Room).', 'error');
             codeInput.focus();
             return;
           }
@@ -1297,7 +1257,7 @@ class RushpointApp {
 
           if (!match) {
             this.showToast(
-              `Could not find room ${code} on this Wi-Fi/Hotspot. Confirm both phones share the same network (not Guest Wi-Fi), or use Manual IP.`,
+              `Could not find room ${code} on this Wi-Fi/Hotspot. Confirm both phones share the same network (not Guest Wi-Fi) or use Mobile Hotspot.`,
               'error',
               6000
             );
