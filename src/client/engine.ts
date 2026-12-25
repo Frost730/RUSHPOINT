@@ -382,6 +382,7 @@ export class GameEngine {
     });
 
     this.applyGraphicsSettings();
+    this.applyAudioSettings();
     window.addEventListener('resize', this.handleResize);
     this.handleResize();
 
@@ -414,7 +415,9 @@ export class GameEngine {
   };
 
   applyAudioSettings(): void {
-    this.audio.setVolume(this.getSettings().volume);
+    const s = this.getSettings();
+    this.audio.setVolume(s.volume);
+    this.audio.setMenuMusicEnabled(s.menuMusic);
   }
 
   applyGraphicsSettings(): void {
@@ -1718,6 +1721,7 @@ export class GameEngine {
     this.canvasEl.removeEventListener('webglcontextlost', this.handleContextLost);
     this.canvasEl.removeEventListener('webglcontextrestored', this.handleContextRestored);
     this.input.dispose();
+    this.audio.dispose();
     if (this.currentWorld) {
       this.currentWorld.dispose();
       this.currentWorld = null;

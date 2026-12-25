@@ -43,3 +43,6 @@ Footsteps, Impacts, Combat & UI Feedback (CC0 1.0, Kenney & Freesound):
 - sfx_victory.wav            : Kenney "Interface Sounds" (confirmation_004, trimmed 32 kHz mono WAV) (CC0 1.0)
 - sfx_defeat.wav             : Kenney "Interface Sounds" (minimize_002, trimmed 32 kHz mono WAV) (CC0 1.0)
 
+Main Menu Music (OpenGameArt.org, CC0 1.0 — beat-locked 32-bar seamless loop, 32 kHz 64 kbps stereo MP3, -1.5 dB peak):
+- menu_music.mp3             : "Let the Games Begin" by Tozan, OpenGameArt.org (CC0 1.0)
+
