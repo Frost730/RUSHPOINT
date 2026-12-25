@@ -88,8 +88,6 @@ class RushpointApp {
   private lastResult: MatchResultPayload | null = null;
   private pendingJoinCode = '';
   private selectedMenuMap: MapId = 'net-yard';
-  private selectedMenuMode: GameMode = 'tdm';
-  private selectedMenuFfaRandom = false;
   private joinModeExpanded = false;
   private mapThumbUrls = new Map<MapId, string>();
   private toastMsg = '';
@@ -106,6 +104,8 @@ class RushpointApp {
   private lastCountdownShown = 0;
   private attemptedAutoReconnect = false;
   private menuBusy = false;
+  private readonly bootStartedAt = performance.now();
+  private bootSplashDismissed = false;
   // Dirty-checking cache avoids rebuilding HUD DOM every animation frame
   private hudCache = {
     scoreC: '', scoreA: '', scoreCLbl: '', scoreALbl: '',
@@ -206,9 +206,13 @@ class RushpointApp {
         },
       });
     } catch (err) {
+      this.dismissBootSplash(true);
       this.renderWebGlError(String(err));
       return;
     }
+
+    // Safety fallback so the animated boot splash never lingers if initialization stalls
+    window.setTimeout(() => this.dismissBootSplash(false), 3800);
 
     // Generate real map preview thumbnails one-per-frame so startup never blocks input!
     let thumbIdx = 0;
@@ -401,6 +405,7 @@ class RushpointApp {
     }
     this.renderModeBadge();
     this.renderScreen();
+    this.dismissBootSplash(false);
 
     // Auto-reconnect if we have a valid stored session for this exact server mode
     if (!this.attemptedAutoReconnect) {
@@ -814,6 +819,23 @@ class RushpointApp {
     }
   }
 
+  private dismissBootSplash(immediate: boolean): void {
+    if (this.bootSplashDismissed) return;
+    const el = document.getElementById('boot-splash');
+    if (!el) {
+      this.bootSplashDismissed = true;
+      return;
+    }
+    const minMs = immediate ? 0 : 280;
+    const elapsed = performance.now() - this.bootStartedAt;
+    const wait = Math.max(0, minMs - elapsed);
+    this.bootSplashDismissed = true;
+    window.setTimeout(() => {
+      el.classList.add('is-leaving');
+      window.setTimeout(() => el.remove(), 480);
+    }, wait);
+  }
+
   private renderMenu(): void {
     const mapCards = MAP_LIST.map((m) => {
       const thumb = this.mapThumbUrls.get(m.id);
@@ -828,44 +850,31 @@ class RushpointApp {
       `;
     }).join('');
 
+    const rightColumn = this.joinModeExpanded
+      ? `<div class="menu-side-col menu-side-empty" aria-hidden="true"></div>`
+      : `
+          <div class="menu-side-col">
+            <div style="display:flex;justify-content:space-between;align-items:baseline;">
+              <span style="font-family:var(--font-display);font-size:15px;letter-spacing:0.12em;color:var(--ivory);">ARENAS</span>
+              <span style="font-size:12px;color:var(--ivory-muted);">1v1–4v4 · FFA 2–8</span>
+            </div>
+            <div class="menu-preview-list">${mapCards}</div>
+          </div>
+        `;
+
     this.overlayContainer.innerHTML = `
       <div class="screen">
-        <div class="menu-layout">
+        <div class="menu-layout ${this.joinModeExpanded ? 'menu-layout-single' : ''}">
           <div class="panel">
             <div class="brand-mark">
               <span class="dock-pill">PORT 01–06</span>
-              <span style="font-family:var(--font-display);letter-spacing:0.12em;font-size:13px;color:var(--ivory-muted);">${this.selectedMenuMode === 'ffa' ? 'FREE-FOR-ALL' : 'TEAM DEATHMATCH'}</span>
+              <span style="font-family:var(--font-display);letter-spacing:0.12em;font-size:13px;color:var(--ivory-muted);">COASTAL FPS</span>
             </div>
             <h1 class="brand-title">RUSH<span style="color:var(--orange);">POINT</span></h1>
             <p class="brand-sub">Fast low-poly coastal skirmishes for friends on laptops and phones.</p>
 
             <label class="field-label" for="input-nick">Nickname</label>
             <input id="input-nick" class="text-input" type="text" maxlength="16" placeholder="Enter your name" value="${escapeAttr(this.settings.nickname)}" autocomplete="nickname" />
-
-            <div class="mode-strip" aria-label="Game mode">
-              <button class="chip ${this.selectedMenuMode === 'tdm' ? 'active' : ''}" data-menu-mode="tdm" type="button">TEAM DM</button>
-              <button class="chip ${this.selectedMenuMode === 'ffa' ? 'active' : ''}" data-menu-mode="ffa" type="button">FREE-FOR-ALL</button>
-            </div>
-
-            ${
-              this.selectedMenuMode === 'ffa'
-                ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:8px;">
-                    <span class="field-label" style="margin:0;">Random Weapons</span>
-                    <button class="chip ${this.selectedMenuFfaRandom ? 'active' : ''}" id="btn-menu-ffa-random" style="min-width:92px;" type="button">${this.selectedMenuFfaRandom ? 'ON' : 'OFF'}</button>
-                  </div>`
-                : ''
-            }
-
-            <div class="weapon-strip" aria-label="Primary weapon">
-              ${PRIMARY_WEAPONS.map(
-                (w) => `<button class="chip ${this.settings.primary === w ? 'active' : ''}" data-wep="${w}" ${this.selectedMenuMode === 'ffa' && this.selectedMenuFfaRandom ? 'disabled' : ''} type="button">${WEAPONS[w].shortName}</button>`
-              ).join('')}
-            </div>
-            ${
-              this.selectedMenuMode === 'ffa' && this.selectedMenuFfaRandom
-                ? `<div style="font-size:11px;color:var(--ivory-muted);margin-top:4px;">Random gun assigned to each player on spawn & every respawn.</div>`
-                : ''
-            }
 
             ${
               this.joinModeExpanded
@@ -880,6 +889,7 @@ class RushpointApp {
               </div>
             `
                 : `
+              <div style="font-size:12px;color:var(--ivory-muted);margin-top:10px;">Pick mode, loadout, and match rules inside the lobby.</div>
               <div class="menu-actions">
                 <button class="btn btn-primary" id="btn-create-room" type="button">Create Room</button>
                 <button class="btn" id="btn-show-join" type="button">Join Room</button>
@@ -888,13 +898,7 @@ class RushpointApp {
             }
           </div>
 
-          <div>
-            <div style="display:flex;justify-content:space-between;align-items:baseline;">
-              <span style="font-family:var(--font-display);font-size:15px;letter-spacing:0.12em;color:var(--ivory);">ARENAS</span>
-              <span style="font-size:12px;color:var(--ivory-muted);">1v1–4v4 · FFA 2–8</span>
-            </div>
-            <div class="menu-preview-list">${mapCards}</div>
-          </div>
+          ${rightColumn}
         </div>
       </div>
     `;
@@ -903,26 +907,6 @@ class RushpointApp {
     nickInput.addEventListener('input', () => {
       this.settings.nickname = nickInput.value;
       saveSettings(this.settings);
-    });
-
-    this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-menu-mode]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.selectedMenuMode = btn.dataset.menuMode as GameMode;
-        this.renderMenu();
-      });
-    });
-
-    document.getElementById('btn-menu-ffa-random')?.addEventListener('click', () => {
-      this.selectedMenuFfaRandom = !this.selectedMenuFfaRandom;
-      this.renderMenu();
-    });
-
-    this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-wep]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        this.settings.primary = btn.dataset.wep as PrimaryWeaponId;
-        saveSettings(this.settings);
-        this.renderMenu();
-      });
     });
 
     this.overlayContainer.querySelectorAll<HTMLButtonElement>('[data-map]').forEach((btn) => {
@@ -1014,11 +998,11 @@ class RushpointApp {
             v: PROTOCOL_VERSION,
             t: 'create_room',
             name,
-            mode: this.selectedMenuMode,
+            mode: 'tdm',
             mapId: this.selectedMenuMap,
             teamSize: 1,
             primary: this.settings.primary,
-            ffaRandomWeapons: this.selectedMenuMode === 'ffa' ? this.selectedMenuFfaRandom : false,
+            ffaRandomWeapons: false,
           });
         } catch (err) {
           this.showToast((err as Error).message, 'error');
