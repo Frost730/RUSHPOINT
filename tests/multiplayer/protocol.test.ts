@@ -956,6 +956,56 @@ describe('Production multiplayer protocol tests', () => {
       await srv.stop();
     }
   });
+
+  it('allows exact Capacitor WebView origins in online mode while rejecting untrusted origins', async () => {
+    const srv = createRushpointServer({
+      mode: 'online',
+      port: 0,
+      maxRooms: 1,
+      publicOrigin: 'https://rushpoint.example',
+      clientDistDir: path.resolve(process.cwd(), 'dist', 'client'),
+    });
+    const { port } = await srv.start();
+    const wsUrl = `ws://127.0.0.1:${port}/ws`;
+
+    const tryUpgrade = (origin?: string) =>
+      new Promise<number>((resolve, reject) => {
+        const ws = new WebSocket(wsUrl, origin ? { headers: { Origin: origin } } : undefined);
+        ws.once('open', () => {
+          ws.close();
+          resolve(101);
+        });
+        ws.once('unexpected-response', (_req, res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        ws.once('error', reject);
+      });
+
+    try {
+      for (const allowed of [
+        undefined,
+        'http://localhost',
+        'https://localhost',
+        'capacitor://localhost',
+        'https://rushpoint.example',
+        `http://127.0.0.1:${port}`,
+      ]) {
+        assert.equal(await tryUpgrade(allowed), 101, `Expected origin ${allowed ?? '<none>'} to be allowed`);
+      }
+
+      for (const blocked of [
+        'https://evil.example',
+        'http://localhost:5173',
+        'http://localhost.evil.example',
+        'http://127.0.0.1:9999',
+      ]) {
+        assert.equal(await tryUpgrade(blocked), 403, `Expected origin ${blocked} to be rejected with 403`);
+      }
+    } finally {
+      await srv.stop();
+    }
+  });
 });
 
 // Keep TARGET_SCORES imported cleanly
