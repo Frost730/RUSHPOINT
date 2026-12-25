@@ -667,6 +667,7 @@ class RushpointApp {
       }
 
       case 'match_loading': {
+        this.engine?.audio.setMenuMusicActive(false);
         this.engine?.onMatchLoading(msg.matchId, msg.mode, msg.mapId, msg.teamSize);
         return;
       }
@@ -820,6 +821,7 @@ class RushpointApp {
 
   private renderScreen(): void {
     this.network.setPingIntervalMs(this.screen === 'playing' ? ACTIVE_PING_INTERVAL_MS : PING_INTERVAL_MS);
+    this.engine?.audio.setMenuMusicActive(this.screen === 'menu' || this.screen === 'lobby' || this.screen === 'result');
     this.renderModeBadge();
     this.hudLayer.classList.toggle('hidden', this.screen !== 'playing');
     this.renderPauseMenu();
@@ -1702,6 +1704,7 @@ class RushpointApp {
           <div class="setting-row" style="grid-column: 1 / -1;flex-direction:row;flex-wrap:wrap;gap:10px 18px;align-items:center;">
             <label class="setting-check"><input id="set-left-fire" type="checkbox" ${s.leftFireButton ? 'checked' : ''} /> Left Fire (fixed)</label>
             <label class="setting-check"><input id="set-right-fire" type="checkbox" ${s.rightFireButton ? 'checked' : ''} /> Right Fire (aim + fire)</label>
+            <label class="setting-check"><input id="set-menu-music" type="checkbox" ${s.menuMusic ? 'checked' : ''} /> Menu Music</label>
             <label class="setting-check"><input id="set-reduced" type="checkbox" ${s.reducedMotion ? 'checked' : ''} /> Reduced Motion</label>
             <label class="setting-check"><input id="set-perf" type="checkbox" ${s.showPerf ? 'checked' : ''} /> Show FPS &amp; Ping</label>
           </div>
@@ -1726,6 +1729,7 @@ class RushpointApp {
     const applyGraphics = () => {
       saveSettings(this.settings);
       this.engine?.applyGraphicsSettings();
+      this.engine?.applyAudioSettings();
       this.applyTouchHudLayout();
       this.syncControlState();
     };
@@ -1749,6 +1753,7 @@ class RushpointApp {
       document.documentElement.style.setProperty('--btn-scale', String(this.settings.buttonScale));
       document.documentElement.style.setProperty('--touch-opacity', String(this.settings.touchOpacity));
       this.engine?.applyGraphicsSettings();
+      this.engine?.applyAudioSettings();
       this.applyTouchHudLayout();
       this.renderSettings();
       this.showToast('Settings reset to defaults.', 'info', 2200);
@@ -1814,6 +1819,10 @@ class RushpointApp {
     });
     document.getElementById('set-right-fire')!.addEventListener('change', (e) => {
       this.settings.rightFireButton = (e.target as HTMLInputElement).checked;
+      applyUiOnly();
+    });
+    document.getElementById('set-menu-music')!.addEventListener('change', (e) => {
+      this.settings.menuMusic = (e.target as HTMLInputElement).checked;
       applyUiOnly();
     });
     document.getElementById('set-reduced')!.addEventListener('change', (e) => {

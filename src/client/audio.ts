@@ -152,6 +152,18 @@ export class SoundEngine {
   private sampleBuffers = new Map<SampleKey, AudioBuffer>();
   private samplesPreloadStarted = false;
 
+  // Lazy-loaded menu background music (zero bytes downloaded until menu plays & enabled)
+  private menuAudio: HTMLAudioElement | null = null;
+  private menuMusicEnabled = true;
+  private menuMusicActive = false;
+  private menuFadeTimer: number | null = null;
+  private menuVisibilityBound = false;
+  private readonly menuMusicGain = 0.24;
+
+  private readonly handleVisibilityChange = (): void => {
+    this.syncMenuMusic();
+  };
+
   setVolume(v: number): void {
     this.volume = Math.max(0, Math.min(1, v));
     if (this.masterGain && this.ctx) {
@@ -162,6 +174,118 @@ export class SoundEngine {
       } else {
         this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
       }
+    }
+    if (this.menuAudio && !this.menuAudio.paused && this.menuFadeTimer === null) {
+      this.menuAudio.volume = this.getTargetMenuVolume();
+    }
+  }
+
+  setMenuMusicEnabled(enabled: boolean): void {
+    this.menuMusicEnabled = enabled;
+    this.syncMenuMusic();
+  }
+
+  setMenuMusicActive(active: boolean): void {
+    this.menuMusicActive = active;
+    this.syncMenuMusic();
+  }
+
+  private getTargetMenuVolume(): number {
+    return Math.max(0, Math.min(1, this.volume * this.menuMusicGain));
+  }
+
+  private ensureMenuAudio(): HTMLAudioElement | null {
+    if (typeof Audio === 'undefined') return null;
+    if (!this.menuAudio) {
+      const a = new Audio();
+      a.preload = 'none';
+      a.loop = true;
+      a.volume = 0;
+      a.src = '/audio/menu_music.mp3';
+      this.menuAudio = a;
+      if (!this.menuVisibilityBound && typeof document !== 'undefined') {
+        this.menuVisibilityBound = true;
+        document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      }
+    }
+    return this.menuAudio;
+  }
+
+  private fadeMenuAudio(targetVol: number, durationMs: number, pauseAtEnd: boolean): void {
+    const a = this.menuAudio;
+    if (!a) return;
+    if (this.menuFadeTimer !== null) {
+      clearInterval(this.menuFadeTimer);
+      this.menuFadeTimer = null;
+    }
+    const startVol = a.volume;
+    if (Math.abs(targetVol - startVol) < 0.005 || durationMs <= 0) {
+      a.volume = targetVol;
+      if (pauseAtEnd) a.pause();
+      return;
+    }
+    const startedAt = performance.now();
+    this.menuFadeTimer = window.setInterval(() => {
+      const p = Math.min(1, (performance.now() - startedAt) / durationMs);
+      a.volume = startVol + (targetVol - startVol) * p;
+      if (p >= 1) {
+        if (this.menuFadeTimer !== null) {
+          clearInterval(this.menuFadeTimer);
+          this.menuFadeTimer = null;
+        }
+        if (pauseAtEnd) a.pause();
+      }
+    }, 30);
+  }
+
+  private syncMenuMusic(): void {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    const shouldPlay = this.menuMusicEnabled && this.menuMusicActive && !hidden && this.volume > 0.005;
+    if (!shouldPlay) {
+      if (this.menuAudio && !this.menuAudio.paused) {
+        this.fadeMenuAudio(0, this.menuMusicActive ? 250 : 450, true);
+      }
+      return;
+    }
+    const a = this.ensureMenuAudio();
+    if (!a) return;
+    const target = this.getTargetMenuVolume();
+    if (a.paused) {
+      a.volume = 0;
+      const playPromise = a.play();
+      if (playPromise && typeof playPromise.then === 'function') {
+        playPromise
+          .then(() => {
+            if (this.menuMusicEnabled && this.menuMusicActive && !(typeof document !== 'undefined' && document.hidden)) {
+              this.fadeMenuAudio(this.getTargetMenuVolume(), 700, false);
+            } else {
+              a.pause();
+            }
+          })
+          .catch(() => {
+            // Autoplay blocked until user gesture; unlock() retries smoothly.
+          });
+      } else {
+        this.fadeMenuAudio(target, 700, false);
+      }
+    } else {
+      this.fadeMenuAudio(target, 300, false);
+    }
+  }
+
+  dispose(): void {
+    if (this.menuFadeTimer !== null) {
+      clearInterval(this.menuFadeTimer);
+      this.menuFadeTimer = null;
+    }
+    if (this.menuAudio) {
+      this.menuAudio.pause();
+      this.menuAudio.src = '';
+      this.menuAudio = null;
+    }
+    if (this.menuVisibilityBound && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+      this.menuVisibilityBound = false;
     }
   }
 
@@ -214,6 +338,7 @@ export class SoundEngine {
         this.unlocked = true;
       }
       this.preloadSamples();
+      this.syncMenuMusic();
     } catch {
       // Ignore audio failures on restricted devices
     }
