@@ -23,6 +23,7 @@ import type {
 import { normalizeRoomCode, sanitizeNickname } from '../shared/validation.js';
 import { PRIMARY_WEAPONS, WEAPONS } from '../shared/weapons.js';
 import { GameEngine, type HudFrameData } from './engine.js';
+import { preloadMapTextures } from './materials.js';
 import { NetworkClient } from './network.js';
 import type { DiscoveredLanRoom, NativeHostController } from './nativeHost.js';
 import { renderQrSvg } from './qr.js';
@@ -230,8 +231,9 @@ class RushpointApp {
     // Safety fallback so the animated boot splash never lingers if initialization stalls
     window.setTimeout(() => this.dismissBootSplash(false), 3800);
 
-    // Generate real map preview thumbnails one-per-frame so startup never blocks input!
+    // Preload CC0 surface textures first (with short 600 ms cap) so thumbnails render once, fully textured!
     let thumbIdx = 0;
+    let thumbStarted = false;
     const renderNextThumb = () => {
       if (!this.engine || thumbIdx >= MAP_LIST.length) return;
       const m = MAP_LIST[thumbIdx++];
@@ -245,7 +247,22 @@ class RushpointApp {
         requestAnimationFrame(renderNextThumb);
       }
     };
-    requestAnimationFrame(renderNextThumb);
+    const startThumbsOnce = () => {
+      if (thumbStarted) return;
+      thumbStarted = true;
+      requestAnimationFrame(renderNextThumb);
+    };
+    const thumbFallback = window.setTimeout(startThumbsOnce, 600);
+    preloadMapTextures(() => {
+      window.clearTimeout(thumbFallback);
+      if (thumbStarted && this.engine) {
+        this.engine.clearMapThumbCache();
+        thumbIdx = 0;
+        requestAnimationFrame(renderNextThumb);
+      } else {
+        startThumbsOnce();
+      }
+    });
 
     this.engine.input.attachTouchOverlay({
       root: this.touchLayer,

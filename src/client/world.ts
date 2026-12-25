@@ -6,6 +6,7 @@ import {
   createAwningTexture,
   createClockTexture,
   createDecalTexture,
+  getMaterialTileMeters,
 } from './materials.js';
 
 export interface BuiltWorld {
@@ -15,7 +16,29 @@ export interface BuiltWorld {
   dispose: () => void;
 }
 
-function buildRampGeometry(r: MapRamp): THREE.BufferGeometry {
+function applyWorldBoxUVs(geo: THREE.BoxGeometry, w: number, h: number, d: number, tileM: number): THREE.BoxGeometry {
+  const uv = geo.getAttribute('uv') as THREE.BufferAttribute;
+  const inv = 1 / Math.max(0.25, tileM);
+  const scales: Array<[number, number]> = [
+    [d * inv, h * inv],
+    [d * inv, h * inv],
+    [w * inv, d * inv],
+    [w * inv, d * inv],
+    [w * inv, h * inv],
+    [w * inv, h * inv],
+  ];
+  for (let face = 0; face < 6; face++) {
+    const [su, sv] = scales[face];
+    const base = face * 4;
+    for (let i = 0; i < 4; i++) {
+      uv.setXY(base + i, uv.getX(base + i) * su, uv.getY(base + i) * sv);
+    }
+  }
+  uv.needsUpdate = true;
+  return geo;
+}
+
+function buildRampGeometry(r: MapRamp, tileM = 3.5): THREE.BufferGeometry {
   const hw = r.w * 0.5;
   const hd = r.d * 0.5;
   const yl = r.yLow;
@@ -44,21 +67,33 @@ function buildRampGeometry(r: MapRamp): THREE.BufferGeometry {
   }
 
   const positions: number[] = [];
-  const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+  const uvs: number[] = [];
+  const inv = 1 / Math.max(0.25, tileM);
+  const pushTri = (
+    a: [number, number, number],
+    b: [number, number, number],
+    c: [number, number, number],
+    plane: 'xz' | 'xy' | 'zy'
+  ) => {
     positions.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    for (const p of [a, b, c]) {
+      if (plane === 'xz') uvs.push(p[0] * inv, p[2] * inv);
+      else if (plane === 'xy') uvs.push(p[0] * inv, p[1] * inv);
+      else uvs.push(p[2] * inv, p[1] * inv);
+    }
   };
-  // Top slope (two-sided via material or proper winding)
-  pushTri(p0, p2, p1);
-  pushTri(p0, p3, p2);
-  // Back vertical face
-  pushTri(p1, p2, b1);
-  pushTri(p1, b1, b0);
-  // Side triangles
-  pushTri(p0, p1, b0);
-  pushTri(p3, b1, p2);
+  const backPlane = r.dir === '+x' || r.dir === '-x' ? 'zy' : 'xy';
+  const sidePlane = r.dir === '+x' || r.dir === '-x' ? 'xy' : 'zy';
+  pushTri(p0, p2, p1, 'xz');
+  pushTri(p0, p3, p2, 'xz');
+  pushTri(p1, p2, b1, backPlane);
+  pushTri(p1, b1, b0, backPlane);
+  pushTri(p0, p1, b0, sidePlane);
+  pushTri(p3, b1, p2, sidePlane);
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   geo.computeVertexNormals();
   return geo;
 }
@@ -105,7 +140,7 @@ export function buildWorld(
   enableShadows: boolean
 ): BuiltWorld {
   const group = new THREE.Group();
-  const matLib = new MaterialLibrary();
+  const matLib = new MaterialLibrary(enableShadows);
   const geometries: THREE.BufferGeometry[] = [];
   const extraMaterials: THREE.Material[] = [];
   const animatedFlags: THREE.Mesh[] = [];
@@ -127,22 +162,34 @@ export function buildWorld(
   trackGeo(sky.geo);
   trackMat(sky.mat);
 
-  // Main floor slab
-  const floorGeo = trackGeo(new THREE.BoxGeometry(def.width + 2.4, def.floorThickness, def.depth + 2.4));
+  // Main floor slab with world-meter UV tiling (zero stretching on large maps!)
+  const floorTileM = getMaterialTileMeters(def.floorMat) ?? 4.0;
+  const floorGeo = trackGeo(
+    applyWorldBoxUVs(
+      new THREE.BoxGeometry(def.width + 2.4, def.floorThickness, def.depth + 2.4),
+      def.width + 2.4,
+      def.floorThickness,
+      def.depth + 2.4,
+      floorTileM
+    )
+  );
   const floorMesh = new THREE.Mesh(floorGeo, matLib.get(def.floorMat, def.floorColor));
   floorMesh.position.set(0, -def.floorThickness * 0.5, 0);
   floorMesh.receiveShadow = enableShadows;
   group.add(floorMesh);
 
-  // Shared box geometry scaled per block (instancing/batching optimization via unit cube + unique decals)
+  // Untiled unit box for non-repeating materials (e.g. gate signs), plus world-scaled UV boxes for textured surfaces
   const unitBox = trackGeo(new THREE.BoxGeometry(1, 1, 1));
 
   for (const b of def.boxes) {
     if (b.gateForSmallTeams && !small) continue;
     const mat = matLib.get(b.mat, b.color);
-    const mesh = new THREE.Mesh(unitBox, mat);
+    const tileM = getMaterialTileMeters(b.mat);
+    const mesh = tileM
+      ? new THREE.Mesh(trackGeo(applyWorldBoxUVs(new THREE.BoxGeometry(b.w, b.h, b.d), b.w, b.h, b.d, tileM)), mat)
+      : new THREE.Mesh(unitBox, mat);
     mesh.position.set(b.x, b.y + b.h * 0.5, b.z);
-    mesh.scale.set(b.w, b.h, b.d);
+    if (!tileM) mesh.scale.set(b.w, b.h, b.d);
     if (enableShadows) {
       mesh.castShadow = b.castShadow !== false && b.h > 0.3;
       mesh.receiveShadow = true;
@@ -177,9 +224,9 @@ export function buildWorld(
     }
   }
 
-  // Ramps
+  // Ramps with world-meter UVs
   for (const r of def.ramps) {
-    const geo = trackGeo(buildRampGeometry(r));
+    const geo = trackGeo(buildRampGeometry(r, getMaterialTileMeters(r.mat) ?? 3.5));
     const mat = matLib.get(r.mat, r.color).clone();
     mat.side = THREE.DoubleSide;
     trackMat(mat);

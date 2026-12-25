@@ -149,6 +149,10 @@ export function createRushpointServer(options: ServerOptions) {
     if (fs.existsSync(audioDir)) {
       app.use('/audio', express.static(audioDir, { maxAge: mode === 'online' ? '7d' : 0 }));
     }
+    const texDir = path.join(clientDistDir, 'textures');
+    if (fs.existsSync(texDir)) {
+      app.use('/textures', express.static(texDir, { maxAge: mode === 'online' ? '7d' : 0 }));
+    }
     app.use(express.static(clientDistDir, { index: false, maxAge: 0 }));
     app.get(/^(?!\/(ws|api|healthz)).*/, (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
