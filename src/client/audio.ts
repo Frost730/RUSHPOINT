@@ -23,7 +23,30 @@ type SampleKey =
   | 'rel_sniper_bolt_cycle'
   | 'rel_pistol_mag_out'
   | 'rel_pistol_mag_in'
-  | 'rel_pistol_slide_drop';
+  | 'rel_pistol_slide_drop'
+  | 'step_concrete_1'
+  | 'step_concrete_2'
+  | 'step_concrete_3'
+  | 'step_sandstone_1'
+  | 'step_sandstone_2'
+  | 'step_sandstone_3'
+  | 'step_grass_1'
+  | 'step_grass_2'
+  | 'step_grass_3'
+  | 'step_wood_1'
+  | 'step_wood_2'
+  | 'step_metal_1'
+  | 'step_metal_2'
+  | 'sfx_land'
+  | 'sfx_swap'
+  | 'sfx_hit'
+  | 'sfx_headshot'
+  | 'sfx_kill'
+  | 'sfx_damage'
+  | 'sfx_cd_tick'
+  | 'sfx_cd_go'
+  | 'sfx_victory'
+  | 'sfx_defeat';
 
 const SAMPLE_URLS: Record<SampleKey, string> = {
   fire_carbine: '/audio/fire_carbine.mp3',
@@ -45,6 +68,37 @@ const SAMPLE_URLS: Record<SampleKey, string> = {
   rel_pistol_mag_out: '/audio/rel_pistol_mag_out.wav',
   rel_pistol_mag_in: '/audio/rel_pistol_mag_in.wav',
   rel_pistol_slide_drop: '/audio/rel_pistol_slide_drop.wav',
+  step_concrete_1: '/audio/step_concrete_1.wav',
+  step_concrete_2: '/audio/step_concrete_2.wav',
+  step_concrete_3: '/audio/step_concrete_3.wav',
+  step_sandstone_1: '/audio/step_sandstone_1.wav',
+  step_sandstone_2: '/audio/step_sandstone_2.wav',
+  step_sandstone_3: '/audio/step_sandstone_3.wav',
+  step_grass_1: '/audio/step_grass_1.wav',
+  step_grass_2: '/audio/step_grass_2.wav',
+  step_grass_3: '/audio/step_grass_3.wav',
+  step_wood_1: '/audio/step_wood_1.mp3',
+  step_wood_2: '/audio/step_wood_2.mp3',
+  step_metal_1: '/audio/step_metal_1.mp3',
+  step_metal_2: '/audio/step_metal_2.mp3',
+  sfx_land: '/audio/sfx_land.wav',
+  sfx_swap: '/audio/sfx_swap.wav',
+  sfx_hit: '/audio/sfx_hit.wav',
+  sfx_headshot: '/audio/sfx_headshot.wav',
+  sfx_kill: '/audio/sfx_kill.wav',
+  sfx_damage: '/audio/sfx_damage.mp3',
+  sfx_cd_tick: '/audio/sfx_cd_tick.wav',
+  sfx_cd_go: '/audio/sfx_cd_go.wav',
+  sfx_victory: '/audio/sfx_victory.wav',
+  sfx_defeat: '/audio/sfx_defeat.wav',
+};
+
+const SURFACE_STEP_KEYS: Record<StepSurface, readonly SampleKey[]> = {
+  concrete: ['step_concrete_1', 'step_concrete_2', 'step_concrete_3'],
+  sandstone: ['step_sandstone_1', 'step_sandstone_2', 'step_sandstone_3'],
+  grass: ['step_grass_1', 'step_grass_2', 'step_grass_3'],
+  wood: ['step_wood_1', 'step_wood_2'],
+  metal: ['step_metal_1', 'step_metal_2'],
 };
 
 export function materialToSurface(mat: MaterialTag): StepSurface {
@@ -522,6 +576,19 @@ export class SoundEngine {
     // 4-step natural cadence asymmetry (L/R heel + micro variation so no two steps repeat!)
     const variantPitch = [0.95, 1.04, 0.98, 1.07][this.stepVariant];
     const pitchVar = (this.stepFlip ? 0.94 : 1.06) * variantPitch * (0.97 + Math.random() * 0.06);
+
+    // Prefer recorded CC0 boot foley; keep procedural surface synth as instant fallback while decoding
+    const stepKeys = SURFACE_STEP_KEYS[surface];
+    const pickedKey = stepKeys[this.stepVariant % stepKeys.length];
+    const stanceRate = crouching ? 0.90 : sprinting ? 1.12 : 1.0;
+    const sampleGain = surface === 'metal' ? 0.72 : surface === 'wood' ? 0.88 : 0.94;
+    if (this.playBuffer(pickedKey, t, dest, { gain: sampleGain, rate: stanceRate * pitchVar })) {
+      if (isSelf && !crouching) {
+        this.clothShift(t + 0.012, dest, sprinting ? 0.088 : 0.068, sprinting ? 0.22 : 0.12, sprinting);
+      }
+      return;
+    }
+
     const toeDelay = sprinting
       ? 0.030 + Math.random() * 0.012
       : 0.046 + Math.random() * 0.016;
@@ -641,6 +708,14 @@ export class SoundEngine {
     const dest = this.getDest(pan, Math.min(1, distGain));
     if (!dest) return;
     const t = this.ctx.currentTime;
+    const landRate =
+      surface === 'wood' ? 1.08 : surface === 'grass' ? 0.86 : surface === 'metal' ? 1.04 : surface === 'sandstone' ? 0.92 : 1.0;
+    if (this.playBuffer('sfx_land', t, dest, { gain: 0.96, rate: landRate * (0.96 + Math.random() * 0.08), maxDur: 0.36, fadeOutSec: 0.08 })) {
+      if (distance <= 1) {
+        this.clothShift(t + 0.035, dest, 0.10, Math.min(0.24, 0.11 * strength), true);
+      }
+      return;
+    }
     const baseFreq =
       surface === 'wood' ? 168 : surface === 'grass' ? 80 : surface === 'metal' ? 136 : surface === 'sandstone' ? 98 : 112;
 
@@ -983,22 +1058,26 @@ export class SoundEngine {
     if (!dest) return;
     const t = this.ctx.currentTime;
     if (headshot) {
-      // Bright unmistakable metallic headshot "ding/crack"
-      this.tone(1680, 2150, 0.10, 'triangle', 0.85, dest, t);
-      this.tone(2420, 2060, 0.12, 'sine', 0.52, dest, t + 0.01);
-      if (this.whiteBuffer) {
-        this.noiseBurst(t, 0.05, 'bandpass', 3200, 1.5, 0.72, dest, 'white');
+      if (!this.playBuffer('sfx_headshot', t, dest, { gain: 0.86, rate: 1.15 })) {
+        this.tone(1680, 2150, 0.10, 'triangle', 0.85, dest, t);
+        this.tone(2420, 2060, 0.12, 'sine', 0.52, dest, t + 0.01);
+        if (this.whiteBuffer) {
+          this.noiseBurst(t, 0.05, 'bandpass', 3200, 1.5, 0.72, dest, 'white');
+        }
       }
     } else {
-      // Snappy double-layer hitmarker tick that cuts straight over gunshots!
-      this.tone(980, 520, 0.055, 'triangle', 0.76, dest, t);
-      if (this.whiteBuffer) {
-        this.noiseBurst(t, 0.036, 'highpass', 2600, 0.8, 0.62, dest, 'white');
+      if (!this.playBuffer('sfx_hit', t, dest, { gain: 0.92, rate: 1.05 })) {
+        this.tone(980, 520, 0.055, 'triangle', 0.76, dest, t);
+        if (this.whiteBuffer) {
+          this.noiseBurst(t, 0.036, 'highpass', 2600, 0.8, 0.62, dest, 'white');
+        }
       }
     }
     if (kill) {
-      this.tone(640, 960, 0.10, 'triangle', 0.72, dest, t + 0.03);
-      this.tone(960, 1280, 0.18, 'sine', 0.68, dest, t + 0.09);
+      if (!this.playBuffer('sfx_kill', t + 0.03, dest, { gain: 0.74, rate: 1.0 })) {
+        this.tone(640, 960, 0.10, 'triangle', 0.72, dest, t + 0.03);
+        this.tone(960, 1280, 0.18, 'sine', 0.68, dest, t + 0.09);
+      }
     }
   }
 
@@ -1013,27 +1092,35 @@ export class SoundEngine {
     if (!dest) return;
     const t = this.ctx.currentTime;
 
-    // Deep body impact thump (felt cleanly on headphones & speakers)
-    this.tone(185, 48, 0.13, 'triangle', 0.88, dest, t);
-
-    // Mid-high kevlar slap + crisp crack so getting hit cuts clearly through gunshots on phone/laptop speakers!
-    if (this.whiteBuffer) {
-      this.noiseBurst(t, 0.085, 'bandpass', 1150, 1.0, 0.95, dest, 'pink');
-      this.noiseBurst(t, 0.042, 'highpass', 2350, 0.7, 0.58, dest, 'white');
+    const playedBody = this.playBuffer('sfx_damage', t, dest, {
+      gain: fatal ? 1.0 : 0.88,
+      rate: hs ? 1.08 : 0.96 + Math.random() * 0.08,
+      maxDur: 0.42,
+      fadeOutSec: 0.08,
+    });
+    if (!playedBody) {
+      // Deep body impact thump fallback
+      this.tone(185, 48, 0.13, 'triangle', 0.88, dest, t);
+      if (this.whiteBuffer) {
+        this.noiseBurst(t, 0.085, 'bandpass', 1150, 1.0, 0.95, dest, 'pink');
+        this.noiseBurst(t, 0.042, 'highpass', 2350, 0.7, 0.58, dest, 'white');
+      }
     }
 
     // Distinct metallic helmet "dink!" crack when hit in the head
     if (hs) {
-      this.tone(1520, 620, 0.11, 'triangle', 0.62, dest, t);
-      this.tone(1980, 1650, 0.13, 'sine', 0.42, dest, t + 0.01);
-      if (this.whiteBuffer) {
-        this.noiseBurst(t, 0.055, 'bandpass', 3100, 1.6, 0.65, dest, 'white');
+      if (!this.playBuffer('sfx_headshot', t, dest, { gain: 0.72, rate: 0.92 })) {
+        this.tone(1520, 620, 0.11, 'triangle', 0.62, dest, t);
+        this.tone(1980, 1650, 0.13, 'sine', 0.42, dest, t + 0.01);
+        if (this.whiteBuffer) {
+          this.noiseBurst(t, 0.055, 'bandpass', 3100, 1.6, 0.65, dest, 'white');
+        }
       }
     }
 
     // Heavy low punch on fatal hit or big sniper chunk (>= 65 dmg)
     if (fatal || dmg >= 65) {
-      this.tone(115, 32, 0.26, 'sawtooth', 0.62, dest, t);
+      this.tone(115, 32, 0.24, 'sawtooth', 0.48, dest, t);
     }
   }
 
@@ -1220,19 +1307,25 @@ export class SoundEngine {
     const dest = this.getDest(0.05, 0.72, 9500, true);
     if (!dest) return;
     const t = this.ctx.currentTime;
-    this.clothShift(t, dest, 0.095, 0.36, true);
-    this.gunLatch(t + 0.058, dest, 1.06, 0.68, false);
+    this.clothShift(t, dest, 0.085, 0.26, true);
+    if (!this.playBuffer('sfx_swap', t + 0.03, dest, { gain: 0.78, rate: 1.0 })) {
+      this.gunLatch(t + 0.058, dest, 1.06, 0.68, false);
+    }
   }
 
   playCountdown(go = false): void {
     if (!this.ctx) return;
-    const dest = this.getDest(0, 0.55);
+    const dest = this.getDest(0, 0.62);
     if (!dest) return;
     const t = this.ctx.currentTime;
     if (go) {
-      this.tone(880, 1046, 0.24, 'triangle', 0.45, dest, t);
+      if (!this.playBuffer('sfx_cd_go', t, dest, { gain: 0.86 })) {
+        this.tone(880, 1046, 0.24, 'triangle', 0.45, dest, t);
+      }
     } else {
-      this.tone(520, 520, 0.12, 'triangle', 0.35, dest, t);
+      if (!this.playBuffer('sfx_cd_tick', t, dest, { gain: 0.76 })) {
+        this.tone(520, 520, 0.12, 'triangle', 0.35, dest, t);
+      }
     }
   }
 
@@ -1240,13 +1333,15 @@ export class SoundEngine {
     if (!this.ctx) return;
     this.stopReload();
     this.stopShotAction();
-    const dest = this.getDest(0, 0.55);
+    const dest = this.getDest(0, 0.68);
     if (!dest) return;
     const t = this.ctx.currentTime;
-    const notes = victory ? [523, 659, 784, 1046] : [392, 349, 311, 261];
-    notes.forEach((f, idx) => {
-      this.tone(f, f, 0.22, 'triangle', 0.30, dest, t + idx * 0.11);
-    });
+    if (!this.playBuffer(victory ? 'sfx_victory' : 'sfx_defeat', t, dest, { gain: 0.90 })) {
+      const notes = victory ? [523, 659, 784, 1046] : [392, 349, 311, 261];
+      notes.forEach((f, idx) => {
+        this.tone(f, f, 0.22, 'triangle', 0.30, dest, t + idx * 0.11);
+      });
+    }
   }
 
   private tone(
