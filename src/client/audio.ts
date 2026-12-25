@@ -446,14 +446,14 @@ export class SoundEngine {
     const fireKey = `fire_${weapon}` as SampleKey;
     const fireCfg =
       weapon === 'sniper'
-        ? { gain: 0.90, offsetSec: 0.020, maxDur: 1.85, fadeOutSec: 0.25, rate: 0.985 + Math.random() * 0.03 }
+        ? { gain: 0.90, offsetSec: 0, maxDur: 1.85, fadeOutSec: 0.25, rate: 0.985 + Math.random() * 0.03 }
         : weapon === 'shotgun'
           ? { gain: 0.80, offsetSec: 0, maxDur: 1.05, fadeOutSec: 0.18, rate: 0.965 + Math.random() * 0.06 }
           : weapon === 'smg'
             ? { gain: 0.42, offsetSec: 0, maxDur: 0.28, fadeOutSec: 0.05, rate: 0.97 + Math.random() * 0.06 }
             : weapon === 'carbine'
               ? { gain: 0.68, offsetSec: 0, maxDur: 0.95, fadeOutSec: 0.18, rate: 0.965 + Math.random() * 0.07 }
-              : { gain: 0.78, offsetSec: 0.165, maxDur: 0.72, fadeOutSec: 0.14, rate: 0.97 + Math.random() * 0.06 };
+              : { gain: 1.25, offsetSec: 0, maxDur: 0.40, fadeOutSec: 0.08, rate: 0.97 + Math.random() * 0.06 };
 
     const playedSample = this.playBuffer(fireKey, t, dest, fireCfg);
     if (playedSample) {
@@ -471,7 +471,7 @@ export class SoundEngine {
         const actBus = this.getDest(0.08, 0.74);
         if (actBus) {
           this.activeShotActionBus = actBus;
-          if (!this.playBuffer('rel_sniper_bolt_cycle', t + 0.25, actBus, { gain: 0.90, offsetSec: 0.105, maxDur: 0.92, fadeOutSec: 0.05 })) {
+          if (!this.playBuffer('rel_sniper_bolt_cycle', t + 0.25, actBus, { gain: 0.90, offsetSec: 0.094, maxDur: 0.92, fadeOutSec: 0.05 })) {
             this.cycleSniperBolt(t + 0.30, actBus, 0.22, 0.65);
           }
         }
@@ -1188,7 +1188,7 @@ export class SoundEngine {
       } else if (weapon === 'sniper') {
         this.playBuffer('rel_sniper_mag_out', at(0.24), realDest, { gain: 0.88 * sc });
         this.playBuffer('rel_sniper_mag_in', at(0.46), realDest, { gain: 0.92 * sc });
-        this.playBuffer('rel_sniper_bolt_cycle', at(0.60), realDest, { gain: 0.96 * sc, offsetSec: 0.105, maxDur: total * 0.38, fadeOutSec: 0.05 });
+        this.playBuffer('rel_sniper_bolt_cycle', at(0.60), realDest, { gain: 0.96 * sc, offsetSec: 0.094, maxDur: total * 0.38, fadeOutSec: 0.05 });
       } else {
         this.playBuffer('rel_pistol_mag_out', at(0.11), realDest, { gain: 0.84 * sc });
         this.playBuffer('rel_pistol_mag_in', at(0.43), realDest, { gain: 0.92 * sc });
