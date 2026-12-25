@@ -256,11 +256,12 @@ export class NativeHostController {
     }
   }
 
-  async setGyroEnabled(enabled: boolean): Promise<void> {
+  async setGyroEnabled(enabled: boolean): Promise<boolean> {
     try {
-      await this.plugin.setGyroEnabled({ enabled });
+      const res = await this.plugin.setGyroEnabled({ enabled });
+      return Boolean(res?.enabled);
     } catch {
-      // Ignore if sensor plugin unavailable
+      return false;
     }
   }
 

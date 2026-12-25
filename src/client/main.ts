@@ -74,6 +74,7 @@ class RushpointApp {
   private nativeHost: NativeHostController | null = null;
   private gyroAvailable = false;
   private gyroActive = false;
+  private gyroReqSeq = 0;
   private lanRefreshTimer: number | null = null;
   private lanRefreshInFlight = false;
   private serverInfo: ServerInfoResponse = {
@@ -529,7 +530,12 @@ class RushpointApp {
       const wantGyro = this.gyroAvailable && enableControls && touch && this.settings.gyroMode !== 'off';
       if (wantGyro !== this.gyroActive) {
         this.gyroActive = wantGyro;
-        void this.nativeHost?.setGyroEnabled(wantGyro);
+        const seq = ++this.gyroReqSeq;
+        void this.nativeHost?.setGyroEnabled(wantGyro).then((actual) => {
+          if (seq === this.gyroReqSeq && actual !== this.gyroActive) {
+            this.gyroActive = actual;
+          }
+        });
       }
     }
   }

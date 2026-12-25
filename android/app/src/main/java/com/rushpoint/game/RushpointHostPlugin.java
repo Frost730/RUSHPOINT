@@ -116,11 +116,17 @@ public class RushpointHostPlugin extends Plugin {
     private WifiManager.MulticastLock hostMulticastLock = null;
     private PowerManager.WakeLock wakeLock = null;
 
-    // Native gyroscope aiming (micro-batched rad deltas, zero battery draw when off/paused)
+    // Native gyroscope aiming (100 Hz polling, micro-batched rad deltas, zero battery draw when off/paused)
+    private static final int GYRO_SAMPLING_PERIOD_US = 10_000;
+    private static final long GYRO_EMIT_INTERVAL_NS = 8_000_000L;
+    private static final long GYRO_ROT_REFRESH_NS = 250_000_000L;
+    private final Object gyroLock = new Object();
     private SensorManager sensorManager = null;
     private Sensor gyroSensor = null;
     private final AtomicBoolean gyroEnabled = new AtomicBoolean(false);
     private boolean gyroRegistered = false;
+    private int cachedRotation = Surface.ROTATION_90;
+    private long lastRotCheckNs = 0L;
     private long lastGyroNs = 0L;
     private long lastGyroEmitNs = 0L;
     private float gyroAccumYaw = 0f;
@@ -128,68 +134,79 @@ public class RushpointHostPlugin extends Plugin {
     private final SensorEventListener gyroListener = new SensorEventListener() {
         @Override
         public void onSensorChanged(SensorEvent event) {
-            if (!gyroEnabled.get() || event.sensor == null || event.sensor.getType() != Sensor.TYPE_GYROSCOPE) return;
+            if (event.sensor == null || event.sensor.getType() != Sensor.TYPE_GYROSCOPE) return;
             long ts = event.timestamp;
-            if (lastGyroNs == 0L) {
-                lastGyroNs = ts;
-                lastGyroEmitNs = ts;
-                return;
+            boolean needRot;
+            int rot;
+            synchronized (gyroLock) {
+                if (!gyroEnabled.get()) return;
+                needRot = (lastRotCheckNs == 0L || ts - lastRotCheckNs >= GYRO_ROT_REFRESH_NS);
+                rot = cachedRotation;
             }
-            float dt = (ts - lastGyroNs) * 1e-9f;
-            lastGyroNs = ts;
-            if (dt <= 0f || dt > 0.05f) return;
+            if (needRot) {
+                rot = readDisplayRotation(rot);
+            }
 
-            float wx = event.values[0];
-            float wy = event.values[1];
-            float dz = 0.012f;
-            if (Math.abs(wx) < dz) wx = 0f;
-            if (Math.abs(wy) < dz) wy = 0f;
-
-            int rotation = Surface.ROTATION_90;
-            try {
-                if (getActivity() != null) {
-                    Display d = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-                        ? getActivity().getDisplay()
-                        : getActivity().getWindowManager().getDefaultDisplay();
-                    if (d != null) rotation = d.getRotation();
+            JSObject ev = null;
+            synchronized (gyroLock) {
+                if (!gyroEnabled.get()) return;
+                if (needRot) {
+                    cachedRotation = rot;
+                    lastRotCheckNs = ts;
                 }
-            } catch (Exception ignored) {}
+                if (lastGyroNs == 0L) {
+                    lastGyroNs = ts;
+                    lastGyroEmitNs = ts;
+                    return;
+                }
+                float dt = (ts - lastGyroNs) * 1e-9f;
+                lastGyroNs = ts;
+                if (dt <= 0f || dt > 0.05f) return;
 
-            // Verified via right-hand 3x3 basis mapping (turn right -> dYaw < 0, tilt up -> dPitch > 0)
-            float dYaw;
-            float dPitch;
-            switch (rotation) {
-                case Surface.ROTATION_0:
-                    dYaw = wy * dt;
-                    dPitch = wx * dt;
-                    break;
-                case Surface.ROTATION_180:
-                    dYaw = -wy * dt;
-                    dPitch = -wx * dt;
-                    break;
-                case Surface.ROTATION_270:
-                    dYaw = -wx * dt;
-                    dPitch = wy * dt;
-                    break;
-                case Surface.ROTATION_90:
-                default:
-                    dYaw = wx * dt;
-                    dPitch = -wy * dt;
-                    break;
+                float wx = event.values[0];
+                float wy = event.values[1];
+                float dz = 0.012f;
+                if (Math.abs(wx) < dz) wx = 0f;
+                if (Math.abs(wy) < dz) wy = 0f;
+
+                // Verified via right-hand 3x3 basis mapping (turn right -> dYaw < 0, tilt up -> dPitch > 0)
+                float dYaw;
+                float dPitch;
+                switch (rot) {
+                    case Surface.ROTATION_0:
+                        dYaw = wy * dt;
+                        dPitch = wx * dt;
+                        break;
+                    case Surface.ROTATION_180:
+                        dYaw = -wy * dt;
+                        dPitch = -wx * dt;
+                        break;
+                    case Surface.ROTATION_270:
+                        dYaw = -wx * dt;
+                        dPitch = wy * dt;
+                        break;
+                    case Surface.ROTATION_90:
+                    default:
+                        dYaw = wx * dt;
+                        dPitch = -wy * dt;
+                        break;
+                }
+
+                gyroAccumYaw += dYaw;
+                gyroAccumPitch += dPitch;
+
+                if (ts - lastGyroEmitNs >= GYRO_EMIT_INTERVAL_NS && (gyroAccumYaw != 0f || gyroAccumPitch != 0f)) {
+                    lastGyroEmitNs = ts;
+                    float outY = gyroAccumYaw;
+                    float outP = gyroAccumPitch;
+                    gyroAccumYaw = 0f;
+                    gyroAccumPitch = 0f;
+                    ev = new JSObject();
+                    ev.put("dyaw", outY);
+                    ev.put("dpitch", outP);
+                }
             }
-
-            gyroAccumYaw += dYaw;
-            gyroAccumPitch += dPitch;
-
-            if (ts - lastGyroEmitNs >= 14_000_000L && (gyroAccumYaw != 0f || gyroAccumPitch != 0f)) {
-                lastGyroEmitNs = ts;
-                float outY = gyroAccumYaw;
-                float outP = gyroAccumPitch;
-                gyroAccumYaw = 0f;
-                gyroAccumPitch = 0f;
-                JSObject ev = new JSObject();
-                ev.put("dyaw", outY);
-                ev.put("dpitch", outP);
+            if (ev != null) {
                 notifyListeners("gyro", ev);
             }
         }
@@ -197,6 +214,18 @@ public class RushpointHostPlugin extends Plugin {
         @Override
         public void onAccuracyChanged(Sensor sensor, int accuracy) {}
     };
+
+    private int readDisplayRotation(int fallback) {
+        try {
+            if (getActivity() != null) {
+                Display d = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? getActivity().getDisplay()
+                    : getActivity().getWindowManager().getDefaultDisplay();
+                if (d != null) return d.getRotation();
+            }
+        } catch (Exception ignored) {}
+        return fallback;
+    }
 
     private static final class LanEntry {
         final String name;
@@ -1038,25 +1067,36 @@ public class RushpointHostPlugin extends Plugin {
 
     @PluginMethod
     public void isGyroAvailable(PluginCall call) {
-        ensureGyroSensor();
-        call.resolve(new JSObject().put("available", gyroSensor != null));
+        boolean available;
+        synchronized (gyroLock) {
+            ensureGyroSensorLocked();
+            available = gyroSensor != null;
+        }
+        call.resolve(new JSObject().put("available", available));
     }
 
     @PluginMethod
     public void setGyroEnabled(PluginCall call) {
         boolean want = Boolean.TRUE.equals(call.getBoolean("enabled", false));
-        ensureGyroSensor();
-        if (want && gyroSensor != null) {
-            gyroEnabled.set(true);
-            registerGyroListener();
-        } else {
-            gyroEnabled.set(false);
-            unregisterGyroListener();
+        int initRot = want ? readDisplayRotation(Surface.ROTATION_90) : Surface.ROTATION_90;
+        boolean active;
+        synchronized (gyroLock) {
+            ensureGyroSensorLocked();
+            if (want && gyroSensor != null) {
+                gyroEnabled.set(true);
+                if (!registerGyroListenerLocked(initRot)) {
+                    gyroEnabled.set(false);
+                }
+            } else {
+                gyroEnabled.set(false);
+                unregisterGyroListenerLocked();
+            }
+            active = gyroEnabled.get() && gyroRegistered;
         }
-        call.resolve(new JSObject().put("enabled", gyroEnabled.get() && gyroRegistered));
+        call.resolve(new JSObject().put("enabled", active));
     }
 
-    private void ensureGyroSensor() {
+    private void ensureGyroSensorLocked() {
         if (sensorManager == null) {
             sensorManager = (SensorManager) getContext().getApplicationContext().getSystemService(Context.SENSOR_SERVICE);
         }
@@ -1065,29 +1105,38 @@ public class RushpointHostPlugin extends Plugin {
         }
     }
 
-    private void registerGyroListener() {
-        if (gyroRegistered || sensorManager == null || gyroSensor == null) return;
+    private boolean registerGyroListenerLocked(int initRot) {
+        if (sensorManager == null || gyroSensor == null) return false;
+        if (gyroRegistered) return true;
+        cachedRotation = initRot;
+        lastRotCheckNs = 0L;
         lastGyroNs = 0L;
         lastGyroEmitNs = 0L;
         gyroAccumYaw = 0f;
         gyroAccumPitch = 0f;
-        gyroRegistered = sensorManager.registerListener(gyroListener, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
+        gyroRegistered = sensorManager.registerListener(gyroListener, gyroSensor, GYRO_SAMPLING_PERIOD_US);
+        return gyroRegistered;
     }
 
-    private void unregisterGyroListener() {
-        if (!gyroRegistered || sensorManager == null) return;
-        try {
-            sensorManager.unregisterListener(gyroListener);
-        } catch (Exception ignored) {}
+    private void unregisterGyroListenerLocked() {
+        if (gyroRegistered && sensorManager != null) {
+            try {
+                sensorManager.unregisterListener(gyroListener);
+            } catch (Exception ignored) {}
+        }
         gyroRegistered = false;
+        lastRotCheckNs = 0L;
         lastGyroNs = 0L;
+        lastGyroEmitNs = 0L;
         gyroAccumYaw = 0f;
         gyroAccumPitch = 0f;
     }
 
     @Override
     protected void handleOnPause() {
-        unregisterGyroListener();
+        synchronized (gyroLock) {
+            unregisterGyroListenerLocked();
+        }
         super.handleOnPause();
     }
 
@@ -1095,8 +1144,15 @@ public class RushpointHostPlugin extends Plugin {
     protected void handleOnResume() {
         super.handleOnResume();
         if (gyroEnabled.get()) {
-            ensureGyroSensor();
-            registerGyroListener();
+            int initRot = readDisplayRotation(Surface.ROTATION_90);
+            synchronized (gyroLock) {
+                if (gyroEnabled.get()) {
+                    ensureGyroSensorLocked();
+                    if (!registerGyroListenerLocked(initRot)) {
+                        gyroEnabled.set(false);
+                    }
+                }
+            }
         }
     }
 
@@ -1110,8 +1166,10 @@ public class RushpointHostPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
-        gyroEnabled.set(false);
-        unregisterGyroListener();
+        synchronized (gyroLock) {
+            gyroEnabled.set(false);
+            unregisterGyroListenerLocked();
+        }
         try {
             ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm != null) cm.bindProcessToNetwork(null);
