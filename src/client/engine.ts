@@ -269,6 +269,13 @@ export class GameEngine {
   private readonly tmpZAxis = new THREE.Vector3(0, 0, 1);
   private readonly tmpNormVec = new THREE.Vector3();
   private readonly zeroSpin = new THREE.Vector3(0, 0, 0);
+  private readonly smokeSpin = new THREE.Vector3(1.5, 2.0, 0.8);
+  private readonly shellSpin = new THREE.Vector3(14, 18, 9);
+  private readonly tmpMuzzlePos = new THREE.Vector3();
+  private readonly tmpEndPos = new THREE.Vector3();
+  private readonly tmpDiff = new THREE.Vector3();
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly vecPool: THREE.Vector3[] = [];
 
   private mapThumbCache = new Map<MapId, string>();
 
@@ -467,15 +474,33 @@ export class GameEngine {
     this.clearTransientFX();
   }
 
+  private acquireVec(x = 0, y = 0, z = 0): THREE.Vector3 {
+    const v = this.vecPool.pop();
+    return v ? v.set(x, y, z) : new THREE.Vector3(x, y, z);
+  }
+
+  private releaseVec(v: THREE.Vector3): void {
+    if (this.vecPool.length < 384) this.vecPool.push(v);
+  }
+
+  private releaseSpark(sp: SparkFX): void {
+    this.scene.remove(sp.mesh);
+    this.releaseVec(sp.vel);
+  }
+
+  private releaseTracer(tb: TracerBoltFX): void {
+    this.scene.remove(tb.mesh);
+    this.scene.remove(tb.trailLine);
+    tb.trailGeo.dispose();
+    tb.trailMat.dispose();
+    this.releaseVec(tb.start);
+    this.releaseVec(tb.dir);
+  }
+
   private clearTransientFX(): void {
-    for (const tb of this.tracerBolts) {
-      this.scene.remove(tb.mesh);
-      this.scene.remove(tb.trailLine);
-      tb.trailGeo.dispose();
-      tb.trailMat.dispose();
-    }
+    for (const tb of this.tracerBolts) this.releaseTracer(tb);
     this.tracerBolts = [];
-    for (const sp of this.sparks) this.scene.remove(sp.mesh);
+    for (const sp of this.sparks) this.releaseSpark(sp);
     this.sparks = [];
     for (const dc of this.decals) this.scene.remove(dc.mesh);
     this.decals = [];
@@ -976,8 +1001,7 @@ export class GameEngine {
 
   private pushSpark(fx: SparkFX): void {
     if (this.sparks.length >= 120) {
-      const old = this.sparks.shift()!;
-      this.scene.remove(old.mesh);
+      this.releaseSpark(this.sparks.shift()!);
     }
     this.sparks.push(fx);
   }
@@ -1007,7 +1031,7 @@ export class GameEngine {
         const vx = -dirX * speed * 0.55 + (Math.random() - 0.5) * 3.6;
         const vy = 0.9 + Math.random() * 2.8;
         const vz = -dirZ * speed * 0.55 + (Math.random() - 0.5) * 3.6;
-        const vel = new THREE.Vector3(vx, vy, vz);
+        const vel = this.acquireVec(vx, vy, vz);
         this.tmpNormVec.copy(vel).normalize();
         m.quaternion.setFromUnitVectors(this.tmpZAxis, this.tmpNormVec);
         this.scene.add(m);
@@ -1040,7 +1064,7 @@ export class GameEngine {
       const vx = nx * speed * 0.6 + (Math.random() - 0.5) * 4.2;
       const vy = ny * speed * 0.4 + 1.4 + Math.random() * 3.2;
       const vz = nz * speed * 0.6 + (Math.random() - 0.5) * 4.2;
-      const vel = new THREE.Vector3(vx, vy, vz);
+      const vel = this.acquireVec(vx, vy, vz);
       this.tmpNormVec.copy(vel).normalize();
       m.quaternion.setFromUnitVectors(this.tmpZAxis, this.tmpNormVec);
       this.scene.add(m);
@@ -1061,11 +1085,11 @@ export class GameEngine {
     this.scene.add(puff);
     this.pushSpark({
       mesh: puff,
-      vel: new THREE.Vector3(nx * 0.8, 0.7 + Math.random() * 0.7, nz * 0.8),
+      vel: this.acquireVec(nx * 0.8, 0.7 + Math.random() * 0.7, nz * 0.8),
       life: 0.28,
       maxLife: 0.28,
       gravity: -0.6,
-      spin: new THREE.Vector3(1.5, 2.0, 0.8),
+      spin: this.smokeSpin,
       isSmoke: true,
     });
 
@@ -1092,19 +1116,19 @@ export class GameEngine {
     const rightZ = -Math.sin(this.input.yaw);
     const fwdX = -Math.sin(this.input.yaw);
     const fwdZ = -Math.cos(this.input.yaw);
-    const vel = new THREE.Vector3(
+    const vel = this.acquireVec(
       rightX * (2.2 + Math.random() * 0.8) + fwdX * (Math.random() * 0.4),
       1.6 + Math.random() * 0.7,
       rightZ * (2.2 + Math.random() * 0.8) + fwdZ * (Math.random() * 0.4)
     );
     this.scene.add(m);
-    this.sparks.push({
+    this.pushSpark({
       mesh: m,
       vel,
       life: 0.85,
       maxLife: 0.85,
       gravity: 13.5,
-      spin: new THREE.Vector3(14, 18, 9),
+      spin: this.shellSpin,
     });
   }
 
@@ -1117,10 +1141,10 @@ export class GameEngine {
       const oz = uqPos(ev.oz);
 
       const isSelf = ev.sid === this.selfId;
-      let muzzleStart = new THREE.Vector3(ox, oy, oz);
+      const muzzleStart = this.tmpMuzzlePos.set(ox, oy, oz);
       if (isSelf) {
         this.viewmodel.triggerFire();
-        muzzleStart = this.viewmodel.getMuzzleWorldPosition();
+        muzzleStart.copy(this.viewmodel.getMuzzleWorldPosition());
         this.spawnShellCasing(wepId);
         this.audio.playShot(wepId, 0, 0);
         const w = WEAPONS[wepId];
@@ -1133,7 +1157,7 @@ export class GameEngine {
       } else {
         const actor = this.actors.get(ev.sid);
         if (actor && actor.model.group.visible) {
-          muzzleStart = actor.model.getMuzzleWorldPosition();
+          muzzleStart.copy(actor.model.getMuzzleWorldPosition());
         }
         const dx = ox - camPos.x;
         const dz = oz - camPos.z;
@@ -1154,10 +1178,10 @@ export class GameEngine {
         const ex = uqPos(ev.ends[i]);
         const ey = uqPos(ev.ends[i + 1]);
         const ez = uqPos(ev.ends[i + 2]);
-        const end = new THREE.Vector3(ex, ey, ez);
-        const diff = end.clone().sub(muzzleStart);
+        const end = this.tmpEndPos.set(ex, ey, ez);
+        const diff = this.tmpDiff.copy(end).sub(muzzleStart);
         const dist = Math.max(0.2, diff.length());
-        const dir = diff.divideScalar(dist);
+        const dir = this.tmpDir.copy(diff).divideScalar(dist);
 
         // Glowing 2-layer volumetric bolt
         const boltGroup = new THREE.Group();
@@ -1172,7 +1196,14 @@ export class GameEngine {
         this.scene.add(boltGroup);
 
         // Faint smoky tracer vapor streak
-        const trailGeo = new THREE.BufferGeometry().setFromPoints([muzzleStart.clone(), end]);
+        const trailGeo = new THREE.BufferGeometry();
+        trailGeo.setAttribute(
+          'position',
+          new THREE.Float32BufferAttribute(
+            [muzzleStart.x, muzzleStart.y, muzzleStart.z, ex, ey, ez],
+            3
+          )
+        );
         const trailMat = new THREE.LineBasicMaterial({
           color: isSniper ? '#FFF1C2' : isSelf ? '#FFE4A3' : '#FFB36B',
           transparent: true,
@@ -1183,19 +1214,15 @@ export class GameEngine {
 
         const maxLife = isSniper ? 0.30 : isShotgun ? 0.14 : 0.22;
         if (this.tracerBolts.length >= 48) {
-          const old = this.tracerBolts.shift()!;
-          this.scene.remove(old.mesh);
-          this.scene.remove(old.trailLine);
-          old.trailGeo.dispose();
-          old.trailMat.dispose();
+          this.releaseTracer(this.tracerBolts.shift()!);
         }
         this.tracerBolts.push({
           mesh: boltGroup,
           trailLine,
           trailGeo,
           trailMat,
-          start: muzzleStart.clone(),
-          dir,
+          start: this.acquireVec(muzzleStart.x, muzzleStart.y, muzzleStart.z),
+          dir: this.acquireVec(dir.x, dir.y, dir.z),
           dist,
           traveled: Math.min(dist, 0.9),
           speed: isSniper ? 210 : isShotgun ? 95 : 145,
@@ -1241,10 +1268,7 @@ export class GameEngine {
       tb.mesh.position.copy(tb.start).addScaledVector(tb.dir, tb.traveled);
       tb.mesh.visible = tb.traveled < tb.dist - 0.25 && tb.life > 0;
       if (tb.life <= 0) {
-        this.scene.remove(tb.mesh);
-        this.scene.remove(tb.trailLine);
-        tb.trailGeo.dispose();
-        tb.trailMat.dispose();
+        this.releaseTracer(tb);
         this.tracerBolts.splice(i, 1);
       } else {
         tb.trailMat.opacity = (tb.life / tb.maxLife) * 0.42;
@@ -1256,7 +1280,7 @@ export class GameEngine {
       const sp = this.sparks[i];
       sp.life -= dt;
       if (sp.life <= 0) {
-        this.scene.remove(sp.mesh);
+        this.releaseSpark(sp);
         this.sparks.splice(i, 1);
       } else {
         sp.vel.y -= sp.gravity * dt;
@@ -1729,17 +1753,8 @@ export class GameEngine {
     this.viewmodel.dispose();
     for (const a of this.actors.values()) a.model.dispose();
     this.actors.clear();
-    for (const tb of this.tracerBolts) {
-      this.scene.remove(tb.mesh);
-      this.scene.remove(tb.trailLine);
-      tb.trailGeo.dispose();
-      tb.trailMat.dispose();
-    }
-    this.tracerBolts = [];
-    for (const sp of this.sparks) this.scene.remove(sp.mesh);
-    this.sparks = [];
-    for (const dc of this.decals) this.scene.remove(dc.mesh);
-    this.decals = [];
+    this.clearTransientFX();
+    this.vecPool.length = 0;
     for (const g of this.fxGeos) g.dispose();
     for (const m of this.fxMats) m.dispose();
     this.renderer.dispose();
