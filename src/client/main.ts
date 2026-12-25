@@ -285,6 +285,10 @@ class RushpointApp {
       if (e.code === 'Escape' && this.showHudEditor) {
         e.stopPropagation();
         this.closeHudEditor(false);
+      } else if (e.code === 'Escape' && this.showSettings) {
+        e.stopPropagation();
+        this.showSettings = false;
+        this.renderSettings();
       }
     });
     this.renderScreen();
@@ -476,6 +480,7 @@ class RushpointApp {
     if (this.hudRefs) {
       this.hudRefs.fireLeftBtn.classList.toggle('hidden', !(touch && this.settings.leftFireButton));
       this.hudRefs.fireRightBtn.classList.toggle('hidden', !(touch && this.settings.rightFireButton));
+      this.hudRefs.perf.classList.toggle('hidden', !this.settings.showPerf);
     }
     const enableControls =
       this.screen === 'playing' &&
@@ -811,8 +816,7 @@ class RushpointApp {
 
   private handleAndroidBack(): void {
     if (this.showHudEditor) {
-      this.showHudEditor = false;
-      this.renderHudEditor();
+      this.closeHudEditor(false);
       return;
     }
     if (this.showSettings) {

@@ -101,7 +101,13 @@ export class SoundEngine {
   setVolume(v: number): void {
     this.volume = Math.max(0, Math.min(1, v));
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(this.volume * 0.92, this.ctx.currentTime, 0.015);
+      const target = this.volume * 0.92;
+      if (this.ctx.state !== 'running') {
+        this.masterGain.gain.cancelScheduledValues(this.ctx.currentTime);
+        this.masterGain.gain.value = target;
+      } else {
+        this.masterGain.gain.setTargetAtTime(target, this.ctx.currentTime, 0.015);
+      }
     }
   }
 
