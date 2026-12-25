@@ -3,6 +3,10 @@ package com.rushpoint.game;
 import android.content.Context;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.net.ConnectivityManager;
 import android.net.DhcpInfo;
 import android.net.LinkAddress;
@@ -15,6 +19,8 @@ import android.os.Build;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.view.Display;
+import android.view.Surface;
 import android.view.WindowManager;
 
 import androidx.core.content.ContextCompat;
@@ -109,6 +115,88 @@ public class RushpointHostPlugin extends Plugin {
     private WifiManager.WifiLock wifiLock = null;
     private WifiManager.MulticastLock hostMulticastLock = null;
     private PowerManager.WakeLock wakeLock = null;
+
+    // Native gyroscope aiming (micro-batched rad deltas, zero battery draw when off/paused)
+    private SensorManager sensorManager = null;
+    private Sensor gyroSensor = null;
+    private final AtomicBoolean gyroEnabled = new AtomicBoolean(false);
+    private boolean gyroRegistered = false;
+    private long lastGyroNs = 0L;
+    private long lastGyroEmitNs = 0L;
+    private float gyroAccumYaw = 0f;
+    private float gyroAccumPitch = 0f;
+    private final SensorEventListener gyroListener = new SensorEventListener() {
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            if (!gyroEnabled.get() || event.sensor == null || event.sensor.getType() != Sensor.TYPE_GYROSCOPE) return;
+            long ts = event.timestamp;
+            if (lastGyroNs == 0L) {
+                lastGyroNs = ts;
+                lastGyroEmitNs = ts;
+                return;
+            }
+            float dt = (ts - lastGyroNs) * 1e-9f;
+            lastGyroNs = ts;
+            if (dt <= 0f || dt > 0.05f) return;
+
+            float wx = event.values[0];
+            float wy = event.values[1];
+            float dz = 0.012f;
+            if (Math.abs(wx) < dz) wx = 0f;
+            if (Math.abs(wy) < dz) wy = 0f;
+
+            int rotation = Surface.ROTATION_90;
+            try {
+                if (getActivity() != null) {
+                    Display d = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                        ? getActivity().getDisplay()
+                        : getActivity().getWindowManager().getDefaultDisplay();
+                    if (d != null) rotation = d.getRotation();
+                }
+            } catch (Exception ignored) {}
+
+            // Verified via right-hand 3x3 basis mapping (turn right -> dYaw < 0, tilt up -> dPitch > 0)
+            float dYaw;
+            float dPitch;
+            switch (rotation) {
+                case Surface.ROTATION_0:
+                    dYaw = wy * dt;
+                    dPitch = wx * dt;
+                    break;
+                case Surface.ROTATION_180:
+                    dYaw = -wy * dt;
+                    dPitch = -wx * dt;
+                    break;
+                case Surface.ROTATION_270:
+                    dYaw = -wx * dt;
+                    dPitch = wy * dt;
+                    break;
+                case Surface.ROTATION_90:
+                default:
+                    dYaw = wx * dt;
+                    dPitch = -wy * dt;
+                    break;
+            }
+
+            gyroAccumYaw += dYaw;
+            gyroAccumPitch += dPitch;
+
+            if (ts - lastGyroEmitNs >= 14_000_000L && (gyroAccumYaw != 0f || gyroAccumPitch != 0f)) {
+                lastGyroEmitNs = ts;
+                float outY = gyroAccumYaw;
+                float outP = gyroAccumPitch;
+                gyroAccumYaw = 0f;
+                gyroAccumPitch = 0f;
+                JSObject ev = new JSObject();
+                ev.put("dyaw", outY);
+                ev.put("dpitch", outP);
+                notifyListeners("gyro", ev);
+            }
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+    };
 
     private static final class LanEntry {
         final String name;
@@ -949,6 +1037,70 @@ public class RushpointHostPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void isGyroAvailable(PluginCall call) {
+        ensureGyroSensor();
+        call.resolve(new JSObject().put("available", gyroSensor != null));
+    }
+
+    @PluginMethod
+    public void setGyroEnabled(PluginCall call) {
+        boolean want = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        ensureGyroSensor();
+        if (want && gyroSensor != null) {
+            gyroEnabled.set(true);
+            registerGyroListener();
+        } else {
+            gyroEnabled.set(false);
+            unregisterGyroListener();
+        }
+        call.resolve(new JSObject().put("enabled", gyroEnabled.get() && gyroRegistered));
+    }
+
+    private void ensureGyroSensor() {
+        if (sensorManager == null) {
+            sensorManager = (SensorManager) getContext().getApplicationContext().getSystemService(Context.SENSOR_SERVICE);
+        }
+        if (sensorManager != null && gyroSensor == null) {
+            gyroSensor = sensorManager.getDefaultSensor(Sensor.TYPE_GYROSCOPE);
+        }
+    }
+
+    private void registerGyroListener() {
+        if (gyroRegistered || sensorManager == null || gyroSensor == null) return;
+        lastGyroNs = 0L;
+        lastGyroEmitNs = 0L;
+        gyroAccumYaw = 0f;
+        gyroAccumPitch = 0f;
+        gyroRegistered = sensorManager.registerListener(gyroListener, gyroSensor, SensorManager.SENSOR_DELAY_GAME);
+    }
+
+    private void unregisterGyroListener() {
+        if (!gyroRegistered || sensorManager == null) return;
+        try {
+            sensorManager.unregisterListener(gyroListener);
+        } catch (Exception ignored) {}
+        gyroRegistered = false;
+        lastGyroNs = 0L;
+        gyroAccumYaw = 0f;
+        gyroAccumPitch = 0f;
+    }
+
+    @Override
+    protected void handleOnPause() {
+        unregisterGyroListener();
+        super.handleOnPause();
+    }
+
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        if (gyroEnabled.get()) {
+            ensureGyroSensor();
+            registerGyroListener();
+        }
+    }
+
+    @PluginMethod
     public void exitApp(PluginCall call) {
         if (getActivity() != null) {
             getActivity().runOnUiThread(() -> getActivity().finish());
@@ -958,6 +1110,8 @@ public class RushpointHostPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        gyroEnabled.set(false);
+        unregisterGyroListener();
         try {
             ConnectivityManager cm = (ConnectivityManager) getContext().getApplicationContext().getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm != null) cm.bindProcessToNetwork(null);

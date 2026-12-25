@@ -37,6 +37,7 @@ import {
   loadSettings,
   saveSession,
   saveSettings,
+  type GyroMode,
   type HudButtonId,
   type HudButtonPlacement,
   type InputModePref,
@@ -71,6 +72,8 @@ class RushpointApp {
   private androidScanning = false;
   private androidDiscoveredRooms: DiscoveredLanRoom[] = [];
   private nativeHost: NativeHostController | null = null;
+  private gyroAvailable = false;
+  private gyroActive = false;
   private lanRefreshTimer: number | null = null;
   private lanRefreshInFlight = false;
   private serverInfo: ServerInfoResponse = {
@@ -445,6 +448,12 @@ class RushpointApp {
         const mod = await import('./nativeHost.js');
         this.nativeHost = new mod.NativeHostController();
         this.serverInfo = await this.nativeHost.refreshInterfaces();
+        this.gyroAvailable = await this.nativeHost.isGyroAvailable();
+        if (this.gyroAvailable) {
+          await this.nativeHost.attachGyroListener((dyaw, dpitch) => {
+            this.engine?.input.applyGyroDelta(dyaw, dpitch);
+          });
+        }
       } catch {
         this.serverInfo = {
           ...this.serverInfo,
@@ -516,6 +525,13 @@ class RushpointApp {
       this.room !== null &&
       (this.room.phase === 'playing' || this.room.phase === 'sudden_death' || this.room.phase === 'countdown');
     this.engine?.setControlsEnabled(enableControls, touch);
+    if (this.isAndroidApp) {
+      const wantGyro = this.gyroAvailable && enableControls && touch && this.settings.gyroMode !== 'off';
+      if (wantGyro !== this.gyroActive) {
+        this.gyroActive = wantGyro;
+        void this.nativeHost?.setGyroEnabled(wantGyro);
+      }
+    }
   }
 
   private getTouchElementMap(): Record<HudButtonId, HTMLElement | null> {
@@ -2157,6 +2173,27 @@ class RushpointApp {
               <option value="mixed" ${s.touchAimMode === 'mixed' ? 'selected' : ''}>Mixed (Tap Toggle / Hold)</option>
             </select>
           </div>
+          ${
+            this.isAndroidApp
+              ? `
+          <div class="setting-row setting-gyro-mode">
+            <label class="field-label">Gyroscope${this.gyroAvailable ? '' : ' (Unavailable)'}</label>
+            <select id="set-gyro-mode" class="select-input" style="min-height:36px;" ${this.gyroAvailable ? '' : 'disabled'}>
+              <option value="off" ${s.gyroMode === 'off' ? 'selected' : ''}>Off</option>
+              <option value="ads" ${s.gyroMode === 'ads' ? 'selected' : ''}>Scope On (ADS only)</option>
+              <option value="always" ${s.gyroMode === 'always' ? 'selected' : ''}>Always On</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label class="field-label">Gyro Hip: <span id="lbl-gs">${s.gyroSens.toFixed(2)}</span></label>
+            <input id="set-gs" type="range" min="0.2" max="3" step="0.05" value="${s.gyroSens}" ${this.gyroAvailable ? '' : 'disabled'} />
+          </div>
+          <div class="setting-row">
+            <label class="field-label">Gyro ADS: <span id="lbl-ga">${s.gyroAdsSens.toFixed(2)}</span></label>
+            <input id="set-ga" type="range" min="0.2" max="3" step="0.05" value="${s.gyroAdsSens}" ${this.gyroAvailable ? '' : 'disabled'} />
+          </div>`
+              : ''
+          }
           <div class="setting-row" style="grid-column: 1 / -1;flex-direction:row;flex-wrap:wrap;gap:10px 18px;align-items:center;">
             <label class="setting-check"><input id="set-left-fire" type="checkbox" ${s.leftFireButton ? 'checked' : ''} /> Left Fire (fixed)</label>
             <label class="setting-check"><input id="set-right-fire" type="checkbox" ${s.rightFireButton ? 'checked' : ''} /> Right Fire (aim + fire)</label>
@@ -2263,6 +2300,20 @@ class RushpointApp {
     });
     document.getElementById('set-aim-mode')!.addEventListener('change', (e) => {
       this.settings.touchAimMode = (e.target as HTMLSelectElement).value as TouchAimMode;
+      applyUiOnly();
+    });
+    document.getElementById('set-gyro-mode')?.addEventListener('change', (e) => {
+      this.settings.gyroMode = (e.target as HTMLSelectElement).value as GyroMode;
+      applyUiOnly();
+    });
+    document.getElementById('set-gs')?.addEventListener('input', (e) => {
+      this.settings.gyroSens = Number((e.target as HTMLInputElement).value);
+      document.getElementById('lbl-gs')!.textContent = this.settings.gyroSens.toFixed(2);
+      applyUiOnly();
+    });
+    document.getElementById('set-ga')?.addEventListener('input', (e) => {
+      this.settings.gyroAdsSens = Number((e.target as HTMLInputElement).value);
+      document.getElementById('lbl-ga')!.textContent = this.settings.gyroAdsSens.toFixed(2);
       applyUiOnly();
     });
     document.getElementById('set-input')!.addEventListener('change', (e) => {

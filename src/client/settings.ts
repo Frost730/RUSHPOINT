@@ -3,6 +3,7 @@ import type { PrimaryWeaponId, ServerMode } from '../shared/types.js';
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type InputModePref = 'auto' | 'desktop' | 'touch';
 export type TouchAimMode = 'tap' | 'hold' | 'mixed';
+export type GyroMode = 'off' | 'ads' | 'always';
 
 export type HudButtonId =
   | 'joy'
@@ -56,6 +57,9 @@ export interface UserSettings {
   touchLookSens: number; // 0.25..3.0
   touchAimSens: number; // 0.2..3.0
   touchAimMode: TouchAimMode; // 'tap' | 'hold' | 'mixed'
+  gyroMode: GyroMode; // 'off' | 'ads' | 'always'
+  gyroSens: number; // 0.2..3.0 (hipfire)
+  gyroAdsSens: number; // 0.2..3.0 (scoped / ADS)
   fov: number; // 65..100
   reducedMotion: boolean;
   quality: QualityPreset;
@@ -124,6 +128,9 @@ export function defaultSettings(): UserSettings {
     touchLookSens: 1.0,
     touchAimSens: 0.65,
     touchAimMode: 'tap',
+    gyroMode: 'off',
+    gyroSens: 1.0,
+    gyroAdsSens: 0.75,
     fov: touch ? 78 : 82,
     reducedMotion: false,
     quality: touch ? 'low' : 'medium',
@@ -159,6 +166,9 @@ export function loadSettings(): UserSettings {
       touchLookSens: typeof p.touchLookSens === 'number' ? Math.max(0.25, Math.min(3.0, p.touchLookSens)) : defs.touchLookSens,
       touchAimSens: typeof p.touchAimSens === 'number' ? Math.max(0.2, Math.min(3.0, p.touchAimSens)) : defs.touchAimSens,
       touchAimMode: p.touchAimMode === 'tap' || p.touchAimMode === 'hold' || p.touchAimMode === 'mixed' ? p.touchAimMode : defs.touchAimMode,
+      gyroMode: p.gyroMode === 'off' || p.gyroMode === 'ads' || p.gyroMode === 'always' ? p.gyroMode : defs.gyroMode,
+      gyroSens: typeof p.gyroSens === 'number' ? Math.max(0.2, Math.min(3.0, p.gyroSens)) : defs.gyroSens,
+      gyroAdsSens: typeof p.gyroAdsSens === 'number' ? Math.max(0.2, Math.min(3.0, p.gyroAdsSens)) : defs.gyroAdsSens,
       fov: typeof p.fov === 'number' ? Math.max(65, Math.min(100, Math.round(p.fov))) : defs.fov,
       reducedMotion: Boolean(p.reducedMotion),
       quality: p.quality === 'low' || p.quality === 'medium' || p.quality === 'high' ? p.quality : defs.quality,

@@ -43,11 +43,14 @@ interface RushpointHostPluginInterface {
   sendWsBatch(opts: { items: Array<{ id: number; data: string }> }): Promise<{ ok: boolean }>;
   closeWs(opts: { id: number; code?: number; reason?: string }): Promise<{ ok: boolean }>;
   setKeepScreenOn(opts: { enabled: boolean }): Promise<{ ok: boolean }>;
+  isGyroAvailable(): Promise<{ available: boolean }>;
+  setGyroEnabled(opts: { enabled: boolean }): Promise<{ enabled: boolean }>;
   vibrate(opts: { ms: number }): Promise<{ ok: boolean }>;
   exitApp(): Promise<{ ok: boolean }>;
   addListener(eventName: 'wsOpen', cb: (ev: { id: number }) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'wsMessage', cb: (ev: { id: number; data: string }) => void): Promise<PluginListenerHandle>;
   addListener(eventName: 'wsClose', cb: (ev: { id: number }) => void): Promise<PluginListenerHandle>;
+  addListener(eventName: 'gyro', cb: (ev: { dyaw: number; dpitch: number }) => void): Promise<PluginListenerHandle>;
 }
 
 export function isNativeAndroid(): boolean {
@@ -224,6 +227,41 @@ export class NativeHostController {
 
   exitApp(): void {
     void this.plugin.exitApp();
+  }
+
+  private gyroListener: PluginListenerHandle | null = null;
+
+  async isGyroAvailable(): Promise<boolean> {
+    try {
+      const res = await this.plugin.isGyroAvailable();
+      return Boolean(res?.available);
+    } catch {
+      return false;
+    }
+  }
+
+  async attachGyroListener(cb: (dyaw: number, dpitch: number) => void): Promise<void> {
+    if (this.gyroListener) {
+      try { await this.gyroListener.remove(); } catch { /* noop */ }
+      this.gyroListener = null;
+    }
+    try {
+      this.gyroListener = await this.plugin.addListener('gyro', (ev) => {
+        if (typeof ev.dyaw === 'number' && typeof ev.dpitch === 'number') {
+          cb(ev.dyaw, ev.dpitch);
+        }
+      });
+    } catch {
+      // Ignore if sensor plugin unavailable
+    }
+  }
+
+  async setGyroEnabled(enabled: boolean): Promise<void> {
+    try {
+      await this.plugin.setGyroEnabled({ enabled });
+    } catch {
+      // Ignore if sensor plugin unavailable
+    }
   }
 
   vibrate(ms: number): void {

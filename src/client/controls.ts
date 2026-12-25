@@ -414,6 +414,17 @@ export class InputController {
     this.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, this.pitch - dy * sens));
   }
 
+  applyGyroDelta(rawYawRad: number, rawPitchRad: number): void {
+    if (!this.active || !this.touchModeActive) return;
+    const s = this.getSettings();
+    if (s.gyroMode === 'off') return;
+    const isAds = this.touchAds || this.mouseAds;
+    if (s.gyroMode === 'ads' && !isAds) return;
+    const mult = isAds ? s.gyroAdsSens : s.gyroSens;
+    this.yaw = wrapAngle(this.yaw + rawYawRad * mult);
+    this.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, this.pitch + rawPitchRad * mult));
+  }
+
   private bindDesktopEvents(): void {
     const onKeyDown = (e: KeyboardEvent) => {
       if (!this.active) return;
