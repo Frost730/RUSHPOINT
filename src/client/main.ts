@@ -92,6 +92,8 @@ class RushpointApp {
   private selectedMenuMap: MapId = 'net-yard';
   private joinModeExpanded = false;
   private mapThumbUrls = new Map<MapId, string>();
+  private previewsReady = false;
+  private previewScheduled = false;
   private toastMsg = '';
   private toastKind: 'info' | 'error' | 'ok' = 'info';
   private toastTimer = 0;
@@ -104,7 +106,7 @@ class RushpointApp {
   private lastHudAlive = false;
   private lastHudPrimary: WeaponId | null = null;
   private lastCountdownShown = 0;
-  private attemptedAutoReconnect = false;
+  private restoringSession = false;
   private menuBusy = false;
   private readonly bootStartedAt = performance.now();
   private bootSplashDismissed = false;
@@ -175,10 +177,9 @@ class RushpointApp {
       onStatus: (status, info) => {
         if (status === 'reconnecting' && info) {
           this.showToast(info, 'info', 4000);
-        } else if (status === 'disconnected' && this.room && info) {
-          this.showToast('Disconnected from server. Return to menu or wait for server.', 'error', 6000);
-          clearSession();
-          this.network.setReconnectAuth(null, null);
+        } else if (status === 'disconnected' && (this.room || this.restoringSession) && info) {
+          this.leaveRoom(false);
+          this.showToast(info, 'error', 6000);
         }
       },
       onMessage: (msg) => this.handleServerMessage(msg),
@@ -217,37 +218,19 @@ class RushpointApp {
     // Safety fallback so the animated boot splash never lingers if initialization stalls
     window.setTimeout(() => this.dismissBootSplash(false), 3800);
 
-    // Preload CC0 surface textures first (with short 600 ms cap) so thumbnails render once, fully textured!
-    let thumbIdx = 0;
-    let thumbStarted = false;
-    const renderNextThumb = () => {
-      if (!this.engine || thumbIdx >= MAP_LIST.length) return;
-      const m = MAP_LIST[thumbIdx++];
-      this.mapThumbUrls.set(m.id, this.engine.renderMapPreview(m.id));
-      if (this.screen === 'menu' || this.screen === 'lobby') {
-        const img = this.overlayContainer.querySelector<HTMLImageElement>(`[data-map-thumb="${m.id}"]`);
-        if (img) img.src = this.mapThumbUrls.get(m.id)!;
-        else this.renderScreen();
-      }
-      if (thumbIdx < MAP_LIST.length) {
-        requestAnimationFrame(renderNextThumb);
-      }
+    // Allow untextured previews after 600 ms if texture loading is slow.
+    const enablePreviews = () => {
+      this.previewsReady = true;
+      this.scheduleMapPreview();
     };
-    const startThumbsOnce = () => {
-      if (thumbStarted) return;
-      thumbStarted = true;
-      requestAnimationFrame(renderNextThumb);
-    };
-    const thumbFallback = window.setTimeout(startThumbsOnce, 600);
+    const thumbFallback = window.setTimeout(enablePreviews, 600);
     preloadMapTextures(() => {
       window.clearTimeout(thumbFallback);
-      if (thumbStarted && this.engine) {
-        this.engine.clearMapThumbCache();
-        thumbIdx = 0;
-        requestAnimationFrame(renderNextThumb);
-      } else {
-        startThumbsOnce();
+      if (this.mapThumbUrls.size) {
+        this.engine?.clearMapThumbCache();
+        this.mapThumbUrls.clear();
       }
+      enablePreviews();
     });
 
     this.engine.input.attachTouchOverlay({
@@ -416,7 +399,28 @@ class RushpointApp {
     };
   }
 
+  // Generating a preview builds a 3D world and reads pixels back from the GPU.
+  // Prioritize reconnects and only do this work while the map picker is visible.
+  private scheduleMapPreview(): void {
+    if (!this.previewsReady || this.previewScheduled || this.restoringSession) return;
+    if (this.screen !== 'menu' && this.screen !== 'lobby') return;
+    if (this.mapThumbUrls.size >= MAP_LIST.length) return;
+    this.previewScheduled = true;
+    requestAnimationFrame(() => {
+      this.previewScheduled = false;
+      if (!this.engine || this.restoringSession || (this.screen !== 'menu' && this.screen !== 'lobby')) return;
+      const map = MAP_LIST[this.mapThumbUrls.size];
+      const url = this.engine.renderMapPreview(map.id);
+      this.mapThumbUrls.set(map.id, url);
+      const img = this.overlayContainer.querySelector<HTMLImageElement>(`[data-map-thumb="${map.id}"]`);
+      if (img) img.src = url;
+      this.scheduleMapPreview();
+    });
+  }
+
   private async initServerInfoAndSession(): Promise<void> {
+    const saved = this.pendingJoinCode ? null : loadSession();
+    this.restoringSession = !!saved;
     try {
       const resp = await fetch('/api/server-info', { cache: 'no-store' });
       if (resp.ok) {
@@ -426,27 +430,20 @@ class RushpointApp {
     } catch {
       // Fallback stays on online/origin detection
     }
+    this.restoringSession = saved?.mode === this.serverInfo.mode;
     this.renderModeBadge();
     this.renderScreen();
     this.dismissBootSplash(false);
 
-    // Auto-reconnect if we have a valid stored session for this exact server mode
-    if (!this.attemptedAutoReconnect) {
-      this.attemptedAutoReconnect = true;
-      const saved = loadSession();
-      if (saved && saved.mode === this.serverInfo.mode && !this.pendingJoinCode) {
-        try {
-          await this.network.connect();
-          this.network.setReconnectAuth(saved.roomCode, saved.token);
-          this.network.send({
-            v: PROTOCOL_VERSION,
-            t: 'reconnect',
-            code: saved.roomCode,
-            token: saved.token,
-          });
-        } catch {
-          clearSession();
-        }
+    if (saved && this.restoringSession) {
+      try {
+        await this.network.connect();
+        this.network.setReconnectAuth(saved.roomCode, saved.token);
+        this.network.send({ v: PROTOCOL_VERSION, t: 'reconnect', code: saved.roomCode, token: saved.token });
+      } catch {
+        clearSession();
+        this.restoringSession = false;
+        this.scheduleMapPreview();
       }
     }
   }
@@ -597,18 +594,23 @@ class RushpointApp {
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.t) {
       case 'error': {
+        if (this.restoringSession) {
+          this.restoringSession = false;
+          this.scheduleMapPreview();
+        }
+        if (msg.code === 'ROOM_IDLE_WARNING') {
+          this.showToast(msg.message, 'info', 10000);
+          return;
+        }
         if (msg.code === 'ROOM_EXPIRED' || msg.code === 'INVALID_SESSION' || msg.code === 'RECONNECT_EXPIRED') {
-          clearSession();
-          this.network.setReconnectAuth(null, null);
-          this.room = null;
-          this.screen = 'menu';
-          this.renderScreen();
+          this.leaveRoom(false);
         }
         this.showToast(msg.message, 'error', 5000);
         return;
       }
 
       case 'joined': {
+        this.restoringSession = false;
         this.selfId = msg.selfId;
         this.room = msg.room;
         this.network.setReconnectAuth(msg.room.code, msg.reconnectToken);
@@ -618,6 +620,7 @@ class RushpointApp {
           mode: msg.mode,
           nickname: this.settings.nickname,
         });
+        this.engine?.resetInputStream();
         this.engine?.syncRoomState(msg.room, this.selfId);
         // Strip ?room= query param after joining cleanly
         if (window.location.search.includes('room=')) {
@@ -820,6 +823,7 @@ class RushpointApp {
   }
 
   private renderScreen(): void {
+    this.scheduleMapPreview();
     this.network.setPingIntervalMs(this.screen === 'playing' ? ACTIVE_PING_INTERVAL_MS : PING_INTERVAL_MS);
     this.engine?.audio.setMenuMusicActive(this.screen === 'menu' || this.screen === 'lobby' || this.screen === 'result');
     this.renderModeBadge();
@@ -2084,8 +2088,9 @@ class RushpointApp {
     });
   }
 
-  private leaveRoom(): void {
-    this.network.send({ v: PROTOCOL_VERSION, t: 'leave_room' });
+  private leaveRoom(notifyServer = true): void {
+    this.restoringSession = false;
+    if (notifyServer) this.network.send({ v: PROTOCOL_VERSION, t: 'leave_room' });
     this.network.setReconnectAuth(null, null);
     clearSession();
     this.room = null;

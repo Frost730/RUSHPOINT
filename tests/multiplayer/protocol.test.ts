@@ -25,6 +25,7 @@ import type {
   TeamSize,
 } from '../../src/shared/types.js';
 import { createRushpointServer } from '../../src/server/server.js';
+import { NetworkClient } from '../../src/client/network.js';
 
 interface TestClient {
   ws: WebSocket;
@@ -436,6 +437,16 @@ describe('Production multiplayer protocol tests', () => {
       assert.equal(b.results.length, 1);
       assert.equal(a.results[0].winner, 0);
       assert.equal(a.results[0].reason, 'sudden_death');
+
+      const finalResults = b.results;
+      const finalToken = b.reconnectToken;
+      await b.close();
+      b = await connectClient(wsUrl, 'Bob');
+      const replay = b.waitFor((m) => m.t === 'match_result');
+      b.send({ v: PROTOCOL_VERSION, t: 'reconnect', code, token: finalToken });
+      await replay;
+      assert.deepEqual(b.results, finalResults);
+      assert.equal(a.results.length, 1, 'Only the reconnecting client needs the result replay');
 
       // Rematch resets all match state cleanly while keeping group!
       a.send({ v: PROTOCOL_VERSION, t: 'rematch' });
@@ -1003,6 +1014,62 @@ describe('Production multiplayer protocol tests', () => {
         assert.equal(await tryUpgrade(blocked), 403, `Expected origin ${blocked} to be rejected with 403`);
       }
     } finally {
+      await srv.stop();
+    }
+  });
+
+  it('shares an in-flight client connection and ignores close events from an earlier connection', async (t) => {
+    const srv = createRushpointServer({ mode: 'online', port: 0, host: '127.0.0.1' });
+    const { port } = await srv.start();
+    const statuses: string[] = [];
+    const client = new NetworkClient({
+      onStatus: (status) => statuses.push(status),
+      onMessage: () => {},
+    });
+    try {
+      // The browser normally derives this URL from window.location.
+      t.mock.method(client, 'getWsUrl', () => `ws://127.0.0.1:${port}/ws`);
+      const pending = client.connect();
+      assert.equal(client.connect(), pending);
+      await pending;
+      client.close();
+      await client.connect();
+      assert.equal(client.isOpen(), true);
+      assert.deepEqual(statuses, ['connecting', 'connected', 'disconnected', 'connecting', 'connected']);
+    } finally {
+      client.close();
+      await srv.stop();
+    }
+  });
+
+  it('keeps the replacement socket connected when the old socket closes late', async () => {
+    const srv = createRushpointServer({ mode: 'online', port: 0, host: '127.0.0.1' });
+    const { port } = await srv.start();
+    const url = `ws://127.0.0.1:${port}/ws`;
+    const clients: TestClient[] = [];
+    try {
+      const old = await connectClient(url, 'Host');
+      clients.push(old);
+      const joined = old.waitFor((m) => m.t === 'joined');
+      old.send({ v: PROTOCOL_VERSION, t: 'create_room', name: 'Host', mapId: 'net-yard', teamSize: 1 });
+      await joined;
+      const code = old.room!.code;
+      const replacement = await connectClient(url, 'Host');
+      clients.push(replacement);
+      const closed = new Promise<number>((resolve) => old.ws.once('close', resolve));
+      const rejoined = replacement.waitFor((m) => m.t === 'joined');
+      replacement.send({ v: PROTOCOL_VERSION, t: 'reconnect', code, token: old.reconnectToken });
+      await rejoined;
+      assert.equal(await closed, 4000);
+      assert.equal(replacement.selfId, old.selfId);
+      const ready = replacement.waitFor((m) => m.t === 'room_state' && m.room.players[0].ready, 2000);
+      replacement.send({ v: PROTOCOL_VERSION, t: 'set_ready', ready: true });
+      await ready;
+      const room = srv.roomManager.rooms.get(code)!;
+      assert.equal(room.players.get(old.selfId)?.connected, true);
+      assert.equal(srv.roomManager.telemetry.disconnects, 0);
+    } finally {
+      await Promise.all(clients.map((c) => c.close()));
       await srv.stop();
     }
   });

@@ -133,6 +133,13 @@ export class InputController {
       this.cleanups.push(() => el.removeEventListener(type, handler, options));
     };
 
+    // Mobile browsers can defer timers and network messages while deciding
+    // whether a held touch should scroll the page.
+    // Claim the gesture at touchstart, only on the active gameplay overlay.
+    add(els.root, 'touchstart', (event) => {
+      if (this.active && this.touchModeActive && event.cancelable) event.preventDefault();
+    }, { passive: false });
+
     const setJoyKnob = (dx: number, dy: number, sprinting: boolean) => {
       els.joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
       els.joyBase.classList.toggle('sprinting', sprinting);

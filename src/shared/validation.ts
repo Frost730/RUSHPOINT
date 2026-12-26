@@ -215,7 +215,10 @@ export function parseClientMessage(raw: unknown): { ok: true; msg: ClientMessage
           : 0;
       return {
         ok: true,
-        msg: { v: PROTOCOL_VERSION, t, seq: o.seq, mx, mz, yaw, pitch, flags, jEdge, rEdge, fEdge, slot, rTick },
+        msg: {
+          v: PROTOCOL_VERSION, t, seq: o.seq, mx, mz, yaw, pitch, flags, jEdge, rEdge, fEdge, slot, rTick,
+          ...(o.actionOnly === true ? { actionOnly: true } : {}),
+        },
       };
     }
 
