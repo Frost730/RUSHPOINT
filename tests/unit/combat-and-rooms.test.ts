@@ -3,11 +3,11 @@ import assert from 'node:assert/strict';
 import { RoomManager, type SocketSender } from '../../src/server/room.js';
 import { findFfaStarts } from '../../src/server/ffaSpawns.js';
 import {
-  COUNTDOWN_SEC, EYE_HEIGHT, INPUT_FIRE, INPUT_SPRINT, LOBBY_IDLE_TIMEOUT_SEC, PROTOCOL_VERSION,
+  COUNTDOWN_SEC, EYE_HEIGHT, INPUT_FIRE, INPUT_SPRINT, LOBBY_IDLE_TIMEOUT_SEC, PROTOCOL_VERSION, RECONNECT_GRACE_SEC,
 } from '../../src/shared/constants.js';
 import { MAP_LIST } from '../../src/shared/maps/index.js';
 import { getCompiledMap, hasLineOfSight } from '../../src/shared/physics.js';
-import type { PrimaryWeaponId, ServerMessage } from '../../src/shared/types.js';
+import type { GameMode, PrimaryWeaponId, ServerMessage } from '../../src/shared/types.js';
 import { parseClientMessage } from '../../src/shared/validation.js';
 
 const v = PROTOCOL_VERSION;
@@ -30,16 +30,19 @@ function lobby(primary: PrimaryWeaponId = 'carbine') {
   return { manager, host, room: created.room, player: created.player };
 }
 
-function match(primary: PrimaryWeaponId) {
+function match(primary: PrimaryWeaponId, mode: GameMode = 'tdm') {
   const fixture = lobby(primary);
   const { room, player } = fixture;
-  assert.ok(room.addPlayer(endpoint().socket, 'Guest', 'carbine').ok);
+  if (mode !== room.gameMode) room.handleMessage(player.id, { v, t: 'set_mode', mode });
+  const guest = endpoint();
+  const joined = room.addPlayer(guest.socket, 'Guest', 'carbine');
+  assert.ok(joined.ok);
   for (const id of room.players.keys()) room.handleMessage(id, { v, t: 'set_ready', ready: true });
   room.handleMessage(player.id, { v, t: 'start_match' });
   for (const id of room.players.keys()) room.handleMessage(id, { v, t: 'map_loaded', matchId: room.matchId });
   room.tick(COUNTDOWN_SEC + 0.01);
   assert.equal(room.phase, 'playing');
-  return fixture;
+  return { ...fixture, guest: joined.player, guestSocket: guest.socket };
 }
 
 function shotTicks(primary: PrimaryWeaponId, ticks: number, repeatPress = false) {
@@ -155,6 +158,36 @@ test('immediate actions preserve queued movement, jump edges and acknowledgement
   assert.equal(player.inputQueue.length, 0);
   assert.equal(player.shotSeq, 1);
 });
+
+for (const mode of ['tdm', 'ffa'] as const) {
+  for (const exit of ['leave', 'slot expiry', 'pause expiry'] as const) {
+    test(`${mode} reports the forfeit cause after ${exit} and preserves it on reconnect`, () => {
+      const { room, player, host, guest, guestSocket } = match('carbine', mode);
+      if (exit === 'leave') {
+        room.handleMessage(guest.id, { v, t: 'leave_room' });
+      } else {
+        room.handleDisconnect(guest.id, false, guestSocket);
+        assert.equal(room.phase, 'paused');
+        assert.ok(!host.messages.some(m => m.t === 'match_result'));
+        if (exit === 'slot expiry') guest.disconnectAt = Date.now() - RECONNECT_GRACE_SEC * 1000;
+        room.tick(exit === 'pause expiry' ? RECONNECT_GRACE_SEC : undefined);
+      }
+
+      const results = host.messages.filter(m => m.t === 'match_result');
+      assert.equal(results.length, 1);
+      const { result } = results[0];
+      assert.equal(result.mode, mode);
+      assert.equal(result.winner, player.team);
+      if (mode === 'ffa') assert.equal(result.winnerPlayerId, player.id);
+      assert.equal(result.reason, 'forfeit');
+      assert.equal(result.forfeitCause, exit === 'leave' ? 'leave' : 'timeout');
+
+      const rejoined = endpoint();
+      assert.ok(room.reconnectPlayer(rejoined.socket, player.reconnectToken).ok);
+      assert.deepEqual(rejoined.messages.filter(m => m.t === 'match_result'), results);
+    });
+  }
+}
 
 test('pings cannot hold an idle room open and player activity resets the warning', () => {
   const { room, manager, player, host } = lobby();

@@ -1926,12 +1926,16 @@ class RushpointApp {
       time: 'Highest score at full time',
       sudden_death: 'Sudden Death winner',
       draw: 'Tied after Sudden Death',
-      forfeit: 'Forfeit after disconnect grace expired',
+      forfeit: res.forfeitCause === 'leave'
+        ? 'Forfeit — a player left the match'
+        : res.forfeitCause === 'timeout'
+        ? 'Forfeit — reconnect time expired'
+        : 'Forfeit',
     };
 
     this.overlayContainer.innerHTML = `
-      <div class="screen">
-        <div class="panel" style="width:min(760px,100%);max-height:92vh;overflow-y:auto;">
+      <div class="screen result-screen">
+        <div class="panel">
           <div style="text-align:center;">
             <div style="font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--ivory-muted);">
               ${escapeHtml(MAPS[res.mapId].name)} · ${isFfa ? 'FREE-FOR-ALL' : `${res.teamSize}v${res.teamSize}`} · ${reasonText[res.reason]}

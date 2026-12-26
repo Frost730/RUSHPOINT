@@ -255,6 +255,17 @@ input[type='text'] {
   box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
 }
 
+/* Keep the match outcome below the fixed mode and settings buttons. */
+.screen.result-screen {
+  padding-top: calc(54px + var(--safe-top));
+}
+
+.result-screen > .panel {
+  width: min(760px, 100%);
+  max-height: min(92vh, 100%);
+  overflow-y: auto;
+}
+
 /* ---------- Main Menu ---------- */
 .menu-layout {
   width: min(920px, 100%);
