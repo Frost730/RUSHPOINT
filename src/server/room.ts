@@ -61,6 +61,7 @@ import {
 } from '../shared/physics.js';
 import type {
   ClientMessage,
+  ForfeitCause,
   GameMode,
   LobbyPlayerInfo,
   MapId,
@@ -658,7 +659,7 @@ export class GameRoom {
     this.markActivity();
 
     if (explicitLeave) {
-      this.removePlayerPermanently(playerId, `${p.name} left the room.`);
+      this.removePlayerPermanently(playerId, 'leave');
       return;
     }
 
@@ -727,9 +728,10 @@ export class GameRoom {
     }
   }
 
-  private removePlayerPermanently(playerId: number, reason: string): void {
+  private removePlayerPermanently(playerId: number, cause: ForfeitCause): void {
     const p = this.players.get(playerId);
     if (!p) return;
+    const reason = cause === 'leave' ? `${p.name} left the room.` : `${p.name} timed out.`;
     this.tokenToPlayerId.delete(p.reconnectToken);
     this.players.delete(playerId);
     const wasOwner = this.ownerId === playerId;
@@ -765,15 +767,11 @@ export class GameRoom {
     }
 
     if (this.phase === 'playing' || this.phase === 'sudden_death' || this.phase === 'paused') {
-      if (this.gameMode === 'ffa') {
-        if (this.countConnected() < FFA_MIN_PLAYERS) {
-          const survivor = Array.from(this.players.values()).find((pl) => pl.connected);
-          this.finishMatch(survivor ? survivor.team : 'draw', 'forfeit', survivor?.id, survivor?.name);
-          return;
-        }
-      } else if (!this.bothTeamsHaveConnectedPlayer() || this.teamSize === 1) {
-        const winner: TeamId = this.countConnectedOnTeam(0) > 0 ? 0 : 1;
-        this.finishMatch(winner, 'forfeit');
+      const mustForfeit = this.gameMode === 'ffa'
+        ? this.countConnected() < FFA_MIN_PLAYERS
+        : this.teamSize === 1 || !this.bothTeamsHaveConnectedPlayer();
+      if (mustForfeit) {
+        this.finishForfeit(cause);
         return;
       }
     }
@@ -1441,10 +1439,7 @@ export class GameRoom {
         expired.push(p.id);
       }
     }
-    for (const pid of expired) {
-      const p = this.players.get(pid);
-      if (p) this.removePlayerPermanently(pid, `${p.name} timed out.`);
-    }
+    for (const pid of expired) this.removePlayerPermanently(pid, 'timeout');
     if (this.players.size === 0) {
       this.readyToCleanup = true;
       return;
@@ -1486,13 +1481,7 @@ export class GameRoom {
     if (this.phase === 'paused') {
       this.pauseLeftSec -= dt;
       if (this.pauseLeftSec <= 0) {
-        if (this.gameMode === 'ffa') {
-          const survivor = Array.from(this.players.values()).find((pl) => pl.connected);
-          this.finishMatch(survivor ? survivor.team : 'draw', 'forfeit', survivor?.id, survivor?.name);
-        } else {
-          const winner: TeamId = this.countConnectedOnTeam(0) > 0 ? 0 : 1;
-          this.finishMatch(winner, 'forfeit');
-        }
+        this.finishForfeit('timeout');
       } else if (this.tickCount % SERVER_TICK_RATE === 0) {
         this.broadcastPhase();
       }
@@ -2084,11 +2073,22 @@ export class GameRoom {
     });
   }
 
+  private finishForfeit(cause: ForfeitCause): void {
+    const survivor = this.gameMode === 'ffa'
+      ? Array.from(this.players.values()).find((p) => p.connected)
+      : undefined;
+    const winner = this.gameMode === 'ffa'
+      ? survivor?.team ?? 'draw'
+      : this.countConnectedOnTeam(0) > 0 ? 0 : 1;
+    this.finishMatch(winner, 'forfeit', survivor?.id, survivor?.name, cause);
+  }
+
   private finishMatch(
     winner: TeamId | 'draw',
     reason: MatchResultPayload['reason'],
     winnerPlayerId?: number,
-    winnerName?: string
+    winnerName?: string,
+    forfeitCause?: ForfeitCause
   ): void {
     if (this.lastResult) return;
     this.markActivity();
@@ -2123,6 +2123,7 @@ export class GameRoom {
       winnerPlayerId,
       winnerName,
       reason,
+      forfeitCause,
       scores: [this.scores[0], this.scores[1]],
       durationSec: Math.round(MATCH_DURATION_SEC - this.timeLeftSec),
       rows,

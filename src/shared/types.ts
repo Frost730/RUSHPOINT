@@ -209,6 +209,8 @@ export interface PlayerResultRow {
   primary: PrimaryWeaponId;
 }
 
+export type ForfeitCause = 'leave' | 'timeout';
+
 export interface MatchResultPayload {
   matchId: number;
   mode: GameMode;
@@ -218,6 +220,7 @@ export interface MatchResultPayload {
   winnerPlayerId?: number;
   winnerName?: string;
   reason: 'score' | 'time' | 'sudden_death' | 'draw' | 'forfeit';
+  forfeitCause?: ForfeitCause; // Older hosts only send the base reason.
   scores: [number, number];
   durationSec: number;
   rows: PlayerResultRow[];
