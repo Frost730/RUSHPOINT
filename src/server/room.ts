@@ -45,6 +45,7 @@ import {
   wrapAngle,
 } from '../shared/constants.js';
 import { MAPS, isSmallTeamSize } from '../shared/maps/index.js';
+import { findFfaStarts } from './ffaSpawns.js';
 import {
   depenetrateHorizontal,
   getCompiledMap,
@@ -90,6 +91,14 @@ export interface SocketSender {
   bufferedAmount: number;
   readyState: number;
   close(code?: number, reason?: string): void;
+}
+
+// Keep only the fraction of a tick by which a shot was late. If no shot
+// consumes it this tick, discard it so idle time cannot build up burst fire.
+function advanceFireCooldown(seconds: number, dt: number): number {
+  if (seconds <= 0) return 0;
+  const remaining = seconds - dt;
+  return Math.abs(remaining) < 1e-9 ? 0 : remaining;
 }
 
 interface HitboxSnapshotEntry {
@@ -163,6 +172,7 @@ export interface ServerPlayer {
   activeSlot: 0 | 1;
   ammo: [number, number]; // [primary, pistol]
   fireCooldown: number;
+  holsteredCooldown: number;
   reloadTimer: number;
   reloadDuration: number;
   swapTimer: number;
@@ -251,7 +261,8 @@ export class GameRoom {
   lastActivityAt = Date.now();
   emptySince: number | null = null;
   readyToCleanup = false;
-  resultSent = false;
+  private lastResult: MatchResultPayload | null = null;
+  private idleWarningSent = false;
   tickCount = 0;
 
   private nextPlayerId = 1;
@@ -429,6 +440,8 @@ export class GameRoom {
     p.input.mx = 0;
     p.input.mz = 0;
     p.input.flags = 0;
+    // Discard a press buffered during the weapon draw on death or disconnect.
+    p.lastFireEdge = p.input.fEdge;
     p.inputQueue = [];
     p.lastRecvSeq = p.lastSeq;
     p.move.vx = 0;
@@ -437,7 +450,6 @@ export class GameRoom {
   }
 
   addPlayer(ws: SocketSender, name: string, primary: PrimaryWeaponId): { ok: true; player: ServerPlayer } | { ok: false; code: string; message: string } {
-    this.lastActivityAt = Date.now();
     if (this.phase !== 'lobby') {
       return {
         ok: false,
@@ -501,6 +513,7 @@ export class GameRoom {
       activeSlot: 0,
       ammo: [WEAPONS[primary].magSize, WEAPONS.pistol.magSize],
       fireCooldown: 0,
+      holsteredCooldown: 0,
       reloadTimer: 0,
       reloadDuration: 0,
       swapTimer: 0,
@@ -523,6 +536,7 @@ export class GameRoom {
       damage: 0,
     };
 
+    this.markActivity();
     this.players.set(id, p);
     this.tokenToPlayerId.set(token, id);
     if (this.ownerId === 0 || !this.players.has(this.ownerId)) {
@@ -559,11 +573,12 @@ export class GameRoom {
       return { ok: false, code: 'RECONNECT_EXPIRED', message: 'Reconnect grace window expired.' };
     }
 
-    // Detach previous socket if somehow still open
-    if (p.ws && p.ws !== ws) {
-      try { p.ws.close(4000, 'Replaced by reconnect'); } catch { /* noop */ }
-    }
+    // Transfer ownership before close callbacks can run, including synchronous loopback callbacks.
+    const previous = p.ws;
     p.ws = ws;
+    if (previous && previous !== ws) {
+      try { previous.close(4000, 'Replaced by reconnect'); } catch { /* noop */ }
+    }
     p.connected = true;
     p.disconnectAt = null;
     p.needsResync = true;
@@ -584,7 +599,7 @@ export class GameRoom {
     p.input.slot = p.activeSlot;
     p.lastSlot = p.activeSlot;
     this.emptySince = null;
-    this.lastActivityAt = Date.now();
+    this.markActivity();
 
     // If paused waiting for this player/team, resume immediately!
     if (this.phase === 'paused' && this.hasEnoughConnectedToPlay()) {
@@ -606,6 +621,9 @@ export class GameRoom {
       room: this.buildRoomState(),
       matchId: this.matchId,
     });
+    if (this.phase === 'ended' && this.lastResult) {
+      this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'match_result', result: this.lastResult });
+    }
     // Send immediate snapshot so client catches up to exact HP, ammo, score, position
     if (this.phase === 'playing' || this.phase === 'sudden_death' || this.phase === 'countdown' || this.phase === 'paused') {
       this.sendSnapshotToPlayer(p, true);
@@ -633,11 +651,11 @@ export class GameRoom {
     return t0 && t1;
   }
 
-  handleDisconnect(playerId: number, explicitLeave = false): void {
+  handleDisconnect(playerId: number, explicitLeave: boolean, socket: SocketSender): void {
     const p = this.players.get(playerId);
-    if (!p) return;
+    if (!p || p.ws !== socket) return;
 
-    this.lastActivityAt = Date.now();
+    this.markActivity();
 
     if (explicitLeave) {
       this.removePlayerPermanently(playerId, `${p.name} left the room.`);
@@ -822,8 +840,8 @@ export class GameRoom {
 
   handleMessage(playerId: number, msg: ClientMessage): void {
     const p = this.players.get(playerId);
-    if (!p) return;
-    this.lastActivityAt = Date.now();
+    if (!p?.connected || !p.ws) return;
+    if (msg.t !== 'ping' && msg.t !== 'input' && msg.t !== 'map_loaded') this.markActivity();
 
     switch (msg.t) {
       case 'ping': {
@@ -835,7 +853,7 @@ export class GameRoom {
       }
 
       case 'leave_room': {
-        this.handleDisconnect(playerId, true);
+        this.handleDisconnect(playerId, true, p.ws);
         return;
       }
 
@@ -1051,9 +1069,27 @@ export class GameRoom {
       }
 
       case 'input': {
+        if (!p.alive || (this.phase !== 'playing' && this.phase !== 'sudden_death')) return;
         // Reject stale/duplicate sequence numbers cleanly
         if (msg.seq <= p.lastRecvSeq) return;
         p.lastRecvSeq = msg.seq;
+        if (msg.actionOnly) {
+          // A sub-tick press updates the most recent sample. It never adds
+          // movement time, consumes a jump, or acknowledges queued moves early.
+          const pending = p.inputQueue.at(-1);
+          const target = pending ?? p.input;
+          target.seq = msg.seq;
+          target.fEdge = Math.max(target.fEdge, msg.fEdge);
+          target.rEdge = Math.max(target.rEdge, msg.rEdge);
+          target.yaw = wrapAngle(msg.yaw);
+          target.pitch = Math.max(-MAX_PITCH, Math.min(MAX_PITCH, msg.pitch));
+          target.rTick = msg.rTick;
+          target.slot = msg.slot;
+          const actionMask = INPUT_ADS | INPUT_FIRE | INPUT_RELOAD;
+          target.flags = (target.flags & ~actionMask) | (msg.flags & actionMask);
+          if (!pending) p.lastSeq = msg.seq;
+          return;
+        }
         const item: PendingInput = {
           seq: msg.seq,
           mx: msg.mx,
@@ -1067,12 +1103,6 @@ export class GameRoom {
           slot: msg.slot,
           rTick: msg.rTick,
         };
-        if (this.phase !== 'playing' && this.phase !== 'sudden_death') {
-          p.input = item;
-          p.inputQueue = [];
-          p.lastSeq = item.seq;
-          return;
-        }
         // Buffer short jitter bursts so TCP packet bunching doesn't drop/overwrite movement ticks.
         p.inputQueue.push(item);
         const MAX_INPUT_QUEUE = 6;
@@ -1095,7 +1125,7 @@ export class GameRoom {
     this.countdownLeftSec = COUNTDOWN_SEC;
     this.pauseReason = undefined;
     this.pauseLeftSec = 0;
-    this.resultSent = false;
+    this.lastResult = null;
     this.hitboxHistory = [];
     this.tickShotEvents = [];
     this.spawnCounters = [0, 0];
@@ -1116,6 +1146,7 @@ export class GameRoom {
       p.lastSlot = 0;
       p.ammo = [WEAPONS[p.primary].magSize, WEAPONS.pistol.magSize];
       p.fireCooldown = 0;
+      p.holsteredCooldown = 0;
       p.reloadTimer = 0;
       p.reloadDuration = 0;
       p.swapTimer = 0;
@@ -1137,7 +1168,6 @@ export class GameRoom {
 
     // Place initial spawns (no overlapping!)
     if (this.gameMode === 'ffa') {
-      const placed: Array<{ x: number; y: number; z: number }> = [];
       const shuffled = Array.from(this.players.values());
       for (let i = shuffled.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
@@ -1145,10 +1175,12 @@ export class GameRoom {
         shuffled[i] = shuffled[j];
         shuffled[j] = tmp;
       }
-      for (const pl of shuffled) {
-        const sp = this.chooseFfaSpawn(pl, placed);
-        this.applySpawnPoint(pl, sp, false);
-        placed.push({ x: sp.x, y: sp.y, z: sp.z });
+      const starts = findFfaStarts(this.compiledMap, shuffled.length);
+      for (const [index, pl] of shuffled.entries()) {
+        // If a future map cannot hide everyone, fill only the remaining slots
+        // with the least exposed safe points rather than blocking the match.
+        if (!starts[index]) starts.push(this.chooseFfaSpawn(pl, starts));
+        this.applySpawnPoint(pl, starts[index]);
       }
     } else {
       const team0Players = Array.from(this.players.values()).filter((pl) => pl.team === 0);
@@ -1200,10 +1232,12 @@ export class GameRoom {
     p.nextRandomPrimary = null;
     p.activeSlot = 0;
     p.lastSlot = 0;
+    p.input.slot = 0;
     p.ammo = [WEAPONS[p.primary].magSize, WEAPONS.pistol.magSize];
     p.reloadTimer = 0;
     p.reloadDuration = 0;
     p.fireCooldown = 0;
+    p.holsteredCooldown = 0;
     p.swapTimer = 0;
   }
 
@@ -1224,6 +1258,7 @@ export class GameRoom {
     }
 
     const scored: Array<{ sp: SpawnPoint; score: number }> = [];
+    let bestExposure = Infinity;
     for (let i = 0; i < pool.length; i++) {
       const sp = pool[i];
       let minDist = 60;
@@ -1241,8 +1276,15 @@ export class GameRoom {
         }
       }
 
+      // Randomize only among equally safe choices. A top-six list alone can
+      // include visible points even with an unexposed position available.
+      const exposure = tooClose ? others.length + 1 : visCount;
+      if (exposure > bestExposure) continue;
+      if (exposure < bestExposure) {
+        bestExposure = exposure;
+        scored.length = 0;
+      }
       let score = Math.min(minDist, 28) * 5;
-      if (tooClose) score -= 5000;
       if (minDist < 8.5) score -= (8.5 - minDist) * 45;
       score -= visCount * 320;
       score += Math.random() * 55; // genuine randomness among safe candidates!
@@ -1352,7 +1394,7 @@ export class GameRoom {
     this.suddenDeathLeftSec = SUDDEN_DEATH_SEC;
     this.pauseReason = undefined;
     this.pauseLeftSec = 0;
-    this.resultSent = false;
+    this.lastResult = null;
     this.notice = keepRematchFlag
       ? 'Rematch lobby — everyone click Ready for the next match!'
       : 'Returned to lobby — choose map and ready up.';
@@ -1469,8 +1511,9 @@ export class GameRoom {
     // 1. Update timers, movement, weapon swaps/reloads
     const shooters: ServerPlayer[] = [];
     for (const p of this.players.values()) {
-      if (p.fireCooldown > 0) p.fireCooldown = Math.max(0, p.fireCooldown - dt);
-      if (p.swapTimer > 0) p.swapTimer = Math.max(0, p.swapTimer - dt);
+      p.fireCooldown = advanceFireCooldown(p.fireCooldown, dt);
+      p.holsteredCooldown = Math.max(0, p.holsteredCooldown - dt);
+      if (p.swapTimer > 0) p.swapTimer = p.swapTimer <= dt + 1e-9 ? 0 : p.swapTimer - dt;
       if (p.firingFlashTimer > 0) p.firingFlashTimer = Math.max(0, p.firingFlashTimer - dt);
       if (p.spawnProtectTimer > 0) p.spawnProtectTimer = Math.max(0, p.spawnProtectTimer - dt);
 
@@ -1519,6 +1562,8 @@ export class GameRoom {
       if (p.connected && inp.slot !== p.lastSlot) {
         p.lastSlot = inp.slot;
         p.activeSlot = inp.slot;
+        // Drawing the sidearm must neither inherit nor reset a bolt/pump delay.
+        [p.fireCooldown, p.holsteredCooldown] = [p.holsteredCooldown, Math.max(0, p.fireCooldown)];
         p.reloadTimer = 0;
         p.reloadDuration = 0;
         const newWep = WEAPONS[this.getActiveWeaponId(p)];
@@ -1577,9 +1622,10 @@ export class GameRoom {
 
       // Fire edge / auto-fire check
       const fireEdge = p.connected && inp.fEdge > p.lastFireEdge;
-      if (fireEdge) p.lastFireEdge = inp.fEdge;
+      // A fresh press held through the draw can fire once when ready.
+      if (fireEdge && (p.swapTimer <= 0 || !fireHeld)) p.lastFireEdge = inp.fEdge;
 
-      const wantsFire = activeWep.automatic ? fireHeld || fireEdge : fireEdge || fireHeld;
+      const wantsFire = fireEdge || (activeWep.automatic && fireHeld);
       if (wantsFire && p.connected && p.swapTimer <= 0 && p.fireCooldown <= 0 && p.reloadTimer <= 0) {
         if (p.ammo[p.activeSlot] > 0) {
           shooters.push(p);
@@ -1913,7 +1959,7 @@ export class GameRoom {
     // Firing immediately ends spawn protection!
     shooter.spawnProtectTimer = 0;
     shooter.ammo[shooter.activeSlot] = Math.max(0, shooter.ammo[shooter.activeSlot] - 1);
-    shooter.fireCooldown = wep.fireIntervalSec;
+    shooter.fireCooldown += wep.fireIntervalSec;
     shooter.firingFlashTimer = 0.09;
     shooter.shotSeq++;
 
@@ -2029,6 +2075,7 @@ export class GameRoom {
     this.tickShotEvents.push({
       sid: shooter.id,
       w: WEAPON_INDEX[weaponId],
+      ammo: shooter.ammo[shooter.activeSlot],
       ox: qPos(ox),
       oy: qPos(oy - 0.14),
       oz: qPos(oz),
@@ -2043,8 +2090,8 @@ export class GameRoom {
     winnerPlayerId?: number,
     winnerName?: string
   ): void {
-    if (this.resultSent) return; // Send match result strictly ONCE!
-    this.resultSent = true;
+    if (this.lastResult) return;
+    this.markActivity();
     this.phase = 'ended';
     this.pauseReason = undefined;
     this.pauseLeftSec = 0;
@@ -2081,6 +2128,7 @@ export class GameRoom {
       rows,
     };
 
+    this.lastResult = payload;
     this.broadcastSnapshots();
     this.broadcast({ v: PROTOCOL_VERSION, t: 'match_result', result: payload });
     this.broadcastRoomState();
@@ -2173,6 +2221,36 @@ export class GameRoom {
     }
   }
 
+  private markActivity(): void {
+    this.lastActivityAt = Date.now();
+    this.idleWarningSent = false;
+  }
+
+  checkIdleWarning(now: number): void {
+    if (this.idleWarningSent || (this.phase !== 'lobby' && this.phase !== 'ended')) return;
+    const remaining = LOBBY_IDLE_TIMEOUT_SEC * 1000 - (now - this.lastActivityAt);
+    if (remaining > 0 && remaining <= 60_000) {
+      this.idleWarningSent = true;
+      this.broadcast({
+        v: PROTOCOL_VERSION, t: 'error', code: 'ROOM_IDLE_WARNING',
+        message: this.phase === 'ended'
+          ? 'Room closing in one minute. Choose Rematch to keep playing.'
+          : 'Room closing in one minute. Change your ready status to keep it open.',
+      });
+    }
+  }
+
+  expire(): void {
+    // A transport may still reference this room until its next leave or join.
+    // Invalidate it before notifying the synchronous Android host.
+    const players = Array.from(this.players.values());
+    this.players.clear();
+    this.tokenToPlayerId.clear();
+    for (const p of players) {
+      this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'error', code: 'ROOM_EXPIRED', message: 'Room closed after inactivity.' });
+    }
+  }
+
   shouldCleanup(now: number): boolean {
     if (this.readyToCleanup && this.players.size === 0) {
       return true;
@@ -2183,7 +2261,7 @@ export class GameRoom {
     if (this.players.size === 0 && now - this.createdAt >= EMPTY_ROOM_CLEANUP_SEC * 1000) {
       return true;
     }
-    if (this.phase === 'lobby' && now - this.lastActivityAt >= LOBBY_IDLE_TIMEOUT_SEC * 1000) {
+    if ((this.phase === 'lobby' || this.phase === 'ended') && now - this.lastActivityAt >= LOBBY_IDLE_TIMEOUT_SEC * 1000) {
       return true;
     }
     return false;
@@ -2277,10 +2355,11 @@ export class RoomManager {
     return { ok: true, room, player: res.player };
   }
 
-  pruneRoomIfReady(code: string): void {
+  pruneRoomIfReady(code: string, now = Date.now()): void {
     const room = this.rooms.get(code);
-    if (room && room.shouldCleanup(Date.now())) {
+    if (room && room.shouldCleanup(now)) {
       this.rooms.delete(code);
+      room.expire();
     }
   }
 
@@ -2288,9 +2367,8 @@ export class RoomManager {
     const now = Date.now();
     for (const [code, room] of this.rooms.entries()) {
       room.tick(SERVER_DT);
-      if (room.shouldCleanup(now)) {
-        this.rooms.delete(code);
-      }
+      room.checkIdleWarning(now);
+      this.pruneRoomIfReady(code, now);
     }
   }
 

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TEAM_COLORS } from '../shared/constants.js';
+import { WEAPONS } from '../shared/weapons.js';
 import type { TeamId, WeaponId } from '../shared/types.js';
 import { buildDetailedWeapon, createWeaponMaterials, type BuiltWeapon } from './weaponMeshes.js';
 
@@ -218,9 +219,11 @@ export class Viewmodel {
     reducedMotion: boolean,
     reloadPct = 0
   ): void {
-    this.adsBlend = THREE.MathUtils.lerp(this.adsBlend, ads && !reloading ? 1 : 0, Math.min(1, dt * 16));
+    const weapon = WEAPONS[this.activeWeapon];
+    // Match the camera zoom. Reach 95% of the transition at the weapon's ADS time.
+    this.adsBlend = THREE.MathUtils.damp(this.adsBlend, ads && !reloading ? 1 : 0, 3 / weapon.adsTimeSec, dt);
     this.reloadBlend = THREE.MathUtils.lerp(this.reloadBlend, reloading ? 1 : 0, Math.min(1, dt * 10));
-    this.recoilKick = Math.max(0, this.recoilKick - dt * 5.8);
+    this.recoilKick = Math.max(0, this.recoilKick - dt * weapon.recoilRecoveryRate);
     this.recoilRoll = THREE.MathUtils.lerp(this.recoilRoll, 0, Math.min(1, dt * 10));
     this.slideKick = Math.max(0, this.slideKick - dt * 14);
     this.swapDip = Math.max(0, this.swapDip - dt * 4.5);

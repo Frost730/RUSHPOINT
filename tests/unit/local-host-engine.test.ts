@@ -1,12 +1,108 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { LocalHostEngine } from '../../src/client/localHostEngine.js';
-import { PROTOCOL_VERSION } from '../../src/shared/constants.js';
+import { LOBBY_IDLE_TIMEOUT_SEC, PROTOCOL_VERSION } from '../../src/shared/constants.js';
 import type { ServerMessage } from '../../src/shared/types.js';
 
 function flushMicrotasks(): Promise<void> {
   return new Promise((resolve) => queueMicrotask(() => queueMicrotask(resolve)));
 }
+
+test('host shares one fixed-step clock across frame and timer stalls', (t) => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const frames = new Map<number, FrameRequestCallback>();
+  let nextFrameId = 0;
+  const oldRequest = globalThis.requestAnimationFrame;
+  const oldCancel = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = (cb) => {
+    frames.set(++nextFrameId, cb);
+    return nextFrameId;
+  };
+  globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
+  const engine = new LocalHostEngine({ sendBatch() {}, closeClient() {} });
+  t.after(() => {
+    engine.stop();
+    if (oldRequest) globalThis.requestAnimationFrame = oldRequest;
+    else Reflect.deleteProperty(globalThis, 'requestAnimationFrame');
+    if (oldCancel) globalThis.cancelAnimationFrame = oldCancel;
+    else Reflect.deleteProperty(globalThis, 'cancelAnimationFrame');
+  });
+  let ticks = 0;
+  t.mock.method(engine.roomManager, 'tickAll', () => { ticks++; });
+  const frameAt = (ms: number) => {
+    now = ms;
+    assert.equal(frames.size, 1);
+    const [id, cb] = [...frames.entries()][0];
+    frames.delete(id);
+    cb(ms);
+  };
+
+  engine.start();
+  engine.start();
+  // Simulate a 200 ms held touch in which only frame callbacks run.
+  for (let i = 1; i <= 12; i++) frameAt(i * 1000 / 60 + 0.1);
+  assert.equal(ticks, 6);
+  t.mock.timers.tick(200);
+  assert.equal(ticks, 6, 'late timer must not duplicate frame-driven ticks');
+  now = 234;
+  t.mock.timers.tick(34);
+  assert.equal(ticks, 7, 'timer must keep a stalled renderer from blocking hosting');
+  frameAt(235);
+  assert.equal(ticks, 7);
+  frameAt(5000);
+  assert.equal(ticks, 9, 'a long suspension has a two-step catch-up limit');
+  frameAt(5017);
+  assert.equal(ticks, 9, 'old debt must be discarded');
+  engine.stop();
+  assert.equal(frames.size, 0);
+  now = 6000;
+  t.mock.timers.tick(1000);
+  assert.equal(ticks, 9);
+});
+
+test('Android host ignores replaced remote events and delivers idle expiry to both players', async () => {
+  const host: ServerMessage[] = [];
+  const remote: ServerMessage[] = [];
+  const closed: number[] = [];
+  const engine = new LocalHostEngine({
+    sendBatch: (items) => {
+      for (const item of items) if (item.id === 2) remote.push(JSON.parse(item.data));
+    },
+    closeClient: (id) => closed.push(id),
+  }, 1);
+  const v = PROTOCOL_VERSION;
+  try {
+    engine.openLoopback((raw) => host.push(JSON.parse(raw)));
+    engine.sendLoopback(JSON.stringify({ v, t: 'create_room', name: 'Host' }));
+    const [room] = engine.roomManager.rooms.values();
+    const code = room.code;
+    engine.handleRemoteOpen(1);
+    engine.handleRemoteMessage(1, JSON.stringify({ v, t: 'join_room', name: 'Guest', code }));
+    const guest = [...room.players.values()].find((p) => p.name === 'Guest')!;
+    engine.handleRemoteOpen(2);
+    engine.handleRemoteMessage(2, JSON.stringify({ v, t: 'reconnect', token: guest.reconnectToken, code }));
+    engine.handleRemoteMessage(1, JSON.stringify({ v, t: 'leave_room' }));
+    assert.deepEqual(closed, [1]);
+    engine.handleRemoteMessage(2, JSON.stringify({ v, t: 'set_ready', ready: true }));
+    assert.equal(guest.connected, true);
+    assert.equal(guest.ready, true);
+    room.lastActivityAt -= LOBBY_IDLE_TIMEOUT_SEC * 1000;
+    engine.roomManager.tickAll();
+    await flushMicrotasks();
+    for (const messages of [host, remote]) {
+      assert.ok(messages.some((m) => m.t === 'error' && m.code === 'ROOM_EXPIRED'));
+    }
+    assert.equal(engine.roomManager.rooms.size, 0);
+    engine.handleRemoteMessage(2, JSON.stringify({ v, t: 'create_room', name: 'Guest' }));
+    assert.equal(engine.roomManager.rooms.size, 1);
+    engine.stop();
+    assert.deepEqual(closed, [1, 2], 'Native transport may omit wsClose for server-initiated closes');
+  } finally {
+    engine.stop();
+  }
+});
 
 test('LocalHostEngine runs loopback host + remote player join, batching, SERVER_BUSY, and instant leave cleanup', async () => {
   const hostMsgs: ServerMessage[] = [];

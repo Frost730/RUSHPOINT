@@ -17,13 +17,14 @@ export interface LoopbackTransport {
 
 export class NetworkClient {
   private ws: WebSocket | null = null;
+  private connecting: Promise<void> | null = null;
   private cb: NetworkCallbacks;
   private status: ConnStatus = 'disconnected';
-  private pingTimer: number | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
   private pingIntervalMs = PING_INTERVAL_MS;
   private pingCid = 0;
   private pingSentAt = new Map<number, number>();
-  private reconnectTimer: number | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private manualClose = false;
   private reconnectAuth: { code: string; token: string } | null = null;
@@ -41,9 +42,11 @@ export class NetworkClient {
     const normalized = origin ? origin.replace(/\/+$/, '') : null;
     if (normalized !== this.targetOrigin) {
       this.targetOrigin = normalized;
+      this.setReconnectAuth(null, null);
       // Close any stale socket tied to the previous origin so connect() dials the new target.
       if (this.ws) {
         this.manualClose = true;
+        this.connecting = null;
         this.stopPingLoop();
         try { this.ws.close(1000, 'Origin changed'); } catch { /* noop */ }
         this.ws = null;
@@ -77,12 +80,20 @@ export class NetworkClient {
   }
 
   setReconnectAuth(code: string | null, token: string | null): void {
-    if (code && token) this.reconnectAuth = { code, token };
-    else this.reconnectAuth = null;
+    this.reconnectAuth = code && token ? { code, token } : null;
+    if (!this.reconnectAuth) this.cancelReconnect();
+  }
+
+  private cancelReconnect(): void {
+    if (this.reconnectTimer !== null) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
   }
 
   connect(): Promise<void> {
     this.manualClose = false;
+    this.cancelReconnect();
     if (this.loopback) {
       if (!this.loopbackOpen) {
         this.loopback.open((raw) => this.handleRawMessage(raw));
@@ -93,11 +104,10 @@ export class NetworkClient {
       this.setStatus('connected');
       return Promise.resolve();
     }
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
-      return Promise.resolve();
-    }
+    if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
+    if (this.ws?.readyState === WebSocket.CONNECTING && this.connecting) return this.connecting;
 
-    return new Promise((resolve, reject) => {
+    this.connecting = new Promise<void>((resolve, reject) => {
       this.setStatus(this.reconnectAttempt > 0 ? 'reconnecting' : 'connecting');
       let settled = false;
 
@@ -105,6 +115,8 @@ export class NetworkClient {
       this.ws = ws;
 
       ws.onopen = () => {
+        if (this.ws !== ws) return;
+        this.connecting = null;
         this.reconnectAttempt = 0;
         this.setStatus('connected');
         this.startPingLoop();
@@ -124,7 +136,7 @@ export class NetworkClient {
       };
 
       ws.onmessage = (ev) => {
-        if (typeof ev.data !== 'string') return;
+        if (this.ws !== ws || typeof ev.data !== 'string') return;
         this.handleRawMessage(ev.data);
       };
 
@@ -135,9 +147,21 @@ export class NetworkClient {
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error('Connection closed before joining the game server.'));
+        }
+        if (this.ws !== ws) return;
+        this.connecting = null;
         this.stopPingLoop();
         this.ws = null;
+        // A newer tab or connection owns this slot. Never fight it for ownership.
+        if (event.code === 4000) {
+          this.setReconnectAuth(null, null);
+          this.setStatus('disconnected', 'This player reconnected in another session.');
+          return;
+        }
         if (this.manualClose) {
           this.setStatus('disconnected');
           return;
@@ -146,7 +170,7 @@ export class NetworkClient {
           const delay = Math.min(8000, 600 * Math.pow(1.6, this.reconnectAttempt));
           this.reconnectAttempt++;
           this.setStatus('reconnecting', `Reconnecting in ${(delay / 1000).toFixed(1)}s...`);
-          this.reconnectTimer = window.setTimeout(() => {
+          this.reconnectTimer = setTimeout(() => {
             this.reconnectTimer = null;
             void this.connect().catch(() => {});
           }, delay);
@@ -155,6 +179,7 @@ export class NetworkClient {
         }
       };
     });
+    return this.connecting;
   }
 
   send(msg: ClientMessage): boolean {
@@ -175,10 +200,8 @@ export class NetworkClient {
 
   close(): void {
     this.manualClose = true;
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.cancelReconnect();
+    this.connecting = null;
     this.stopPingLoop();
     if (this.loopback && this.loopbackOpen) {
       this.loopbackOpen = false;
@@ -246,7 +269,7 @@ export class NetworkClient {
     this.stopPingLoop();
     // Measure real end-to-end RTT right away on connect instead of waiting 2 seconds
     this.sendPing();
-    this.pingTimer = window.setInterval(() => {
+    this.pingTimer = setInterval(() => {
       this.sendPing();
     }, this.pingIntervalMs);
   }

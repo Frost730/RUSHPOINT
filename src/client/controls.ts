@@ -133,6 +133,13 @@ export class InputController {
       this.cleanups.push(() => el.removeEventListener(type, handler, options));
     };
 
+    // Pointer events drive the controls, but Android WebView can still defer
+    // timers and incoming messages while it waits for a possible scroll.
+    // Claim the gesture at touchstart, only on the active gameplay overlay.
+    add(els.root, 'touchstart', (event) => {
+      if (this.active && this.touchModeActive && event.cancelable) event.preventDefault();
+    }, { passive: false });
+
     const setJoyKnob = (dx: number, dy: number, sprinting: boolean) => {
       els.joyKnob.style.transform = `translate(${dx}px, ${dy}px)`;
       els.joyBase.classList.toggle('sprinting', sprinting);

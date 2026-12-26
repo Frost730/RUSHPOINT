@@ -11,6 +11,7 @@ import { RoomManager, type GameRoom, type SocketSender } from '../server/room.js
 
 const MAX_PING_PACKETS_PER_SEC = 10;
 const LOOPBACK_CLIENT_ID = 0;
+const TICK_MS = 1000 / SERVER_TICK_RATE;
 
 interface HostClientSession {
   id: number;
@@ -61,6 +62,7 @@ export class LocalHostEngine {
   private readonly outQueue: Array<{ id: number; data: string }> = [];
   private flushScheduled = false;
   private tickTimer: ReturnType<typeof setTimeout> | null = null;
+  private tickFrame: number | null = null;
   private nextTickAt = 0;
   private stopped = true;
   private lastMetaSig = '';
@@ -74,13 +76,20 @@ export class LocalHostEngine {
   start(): void {
     if (!this.stopped) return;
     this.stopped = false;
-    this.nextTickAt = 0;
-    this.scheduleTick();
+    this.nextTickAt = performance.now() + TICK_MS;
+    if (typeof requestAnimationFrame === 'function') {
+      this.tickFrame = requestAnimationFrame(this.onFrame);
+    }
+    this.scheduleTimer();
     this.emitMetaIfChanged();
   }
 
   stop(): void {
     this.stopped = true;
+    if (this.tickFrame !== null) {
+      cancelAnimationFrame(this.tickFrame);
+      this.tickFrame = null;
+    }
     if (this.tickTimer !== null) {
       clearTimeout(this.tickTimer);
       this.tickTimer = null;
@@ -91,7 +100,7 @@ export class LocalHostEngine {
         const pid = s.playerId;
         s.room = null;
         s.playerId = 0;
-        room.handleDisconnect(pid, true);
+        room.handleDisconnect(pid, true, s.socket);
       }
       if (!s.isLoopback) {
         this.transport.closeClient(s.id, 1001, 'Host stopped');
@@ -145,7 +154,9 @@ export class LocalHostEngine {
       },
       close: (code?: number, reason?: string) => {
         if (sock.readyState !== 1) return;
-        sock.readyState = 3;
+        // Native closeWs removes the client before its reader exits, so a
+        // server-initiated close may never send a wsClose event back to JS.
+        this.handleClose(id, false);
         this.transport.closeClient(id, code, reason);
       },
     };
@@ -208,7 +219,7 @@ export class LocalHostEngine {
       const pid = session.playerId;
       session.room = null;
       session.playerId = 0;
-      room.handleDisconnect(pid, explicitLeave);
+      room.handleDisconnect(pid, explicitLeave, session.socket);
       if (explicitLeave) {
         this.roomManager.pruneRoomIfReady(room.code);
       }
@@ -226,7 +237,11 @@ export class LocalHostEngine {
 
   private handleMessage(id: number, rawText: string): void {
     const session = this.sessions.get(id);
-    if (!session) return;
+    if (!session || session.socket.readyState !== 1) return;
+    if (session.room && session.room.players.get(session.playerId)?.ws !== session.socket) {
+      session.room = null;
+      session.playerId = 0;
+    }
 
     if (!session.isLoopback && rawText.length > MAX_CLIENT_MSG_BYTES * 2) {
       this.sendErr(session, 'MSG_TOO_LARGE', 'Message exceeds size limit.');
@@ -370,26 +385,35 @@ export class LocalHostEngine {
     }
   }
 
-  private scheduleTick(): void {
+  // WebView may delay timers during a held touch. Frames keep running then,
+  // while the timer covers slow rendering, hidden views and non-browser hosts.
+  // Both wake the same fixed-step clock, so a late callback cannot tick twice.
+  private readonly onFrame = (): void => {
     if (this.stopped) return;
-    const now = performance.now();
-    const intervalMs = 1000 / SERVER_TICK_RATE;
-    if (this.nextTickAt === 0) this.nextTickAt = now + intervalMs;
-    const delay = Math.max(0, this.nextTickAt - now);
+    this.tickFrame = requestAnimationFrame(this.onFrame);
+    this.advanceTicks();
+  };
+
+  private scheduleTimer(): void {
+    if (this.stopped) return;
+    const delay = Math.max(0, Math.ceil(this.nextTickAt - performance.now()));
     this.tickTimer = setTimeout(() => {
-      if (this.stopped) return;
-      const tNow = performance.now();
-      let steps = 0;
-      while (this.nextTickAt <= tNow && steps < 2) {
-        this.roomManager.tickAll();
-        this.nextTickAt += intervalMs;
-        steps++;
-      }
-      if (this.nextTickAt < tNow - 200) {
-        this.nextTickAt = tNow + intervalMs;
-      }
-      this.emitMetaIfChanged();
-      this.scheduleTick();
+      this.tickTimer = null;
+      this.advanceTicks();
+      this.scheduleTimer();
     }, delay);
+  }
+
+  private advanceTicks(): void {
+    const now = performance.now();
+    if (this.stopped || now < this.nextTickAt) return;
+    for (let step = 0; step < 2 && now >= this.nextTickAt; step++) {
+      this.nextTickAt += TICK_MS;
+      this.roomManager.tickAll();
+      if (this.stopped) return;
+    }
+    // Never replay a long suspension as a burst of movement and gunfire.
+    if (this.nextTickAt <= now) this.nextTickAt = now + TICK_MS;
+    this.emitMetaIfChanged();
   }
 }

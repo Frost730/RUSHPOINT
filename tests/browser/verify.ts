@@ -3,6 +3,7 @@ import path from 'node:path';
 import { chromium } from 'playwright-core';
 import { createRushpointServer } from '../../src/server/server.js';
 import { discoverLanInterfaces } from '../../src/server/networkUtils.js';
+import { LOBBY_IDLE_TIMEOUT_SEC } from '../../src/shared/constants.js';
 
 function findSystemChrome(): string | undefined {
   const candidates = [
@@ -185,6 +186,14 @@ async function main() {
       if (m.right > m.vw + 2 || m.bottom > m.vh + 2) throw new Error(`Touch button ${m.id} clipped offscreen: ${JSON.stringify(m)}`);
     }
 
+    const claimed = await phone.evaluate(() => {
+      const claimsTouch = (element: Element) =>
+        !element.dispatchEvent(new Event('touchstart', { bubbles: true, cancelable: true }));
+      return claimsTouch(document.getElementById('touch-fire-right')!) &&
+        claimsTouch(document.getElementById('touch-move-zone')!) && !claimsTouch(document.body);
+    });
+    if (!claimed) throw new Error('Only the active game controls should suppress native touch gestures');
+
     // Verify MULTI-TOUCH simultaneous movement (pointerId 1 on left joystick) + aim & fire (pointerId 2 on right fire btn dragging!)
     const room = srv.roomManager.rooms.get(roomCode)!;
     const phonePlayer = Array.from(room.players.values()).find((p) => p.name === 'PhoneGuest')!;
@@ -276,10 +285,30 @@ async function main() {
     await desktop.screenshot({ path: path.join(outDir, 'desktop-result.png') });
     await phone.screenshot({ path: path.join(outDir, 'phone-result.png') });
 
+    // Reload must recover the final scoreboard and the host's rematch action.
+    const reloadStart = Date.now();
+    await desktop.reload({ waitUntil: 'networkidle' });
+    await desktop.waitForSelector('text=VICTORY', { timeout: 20000 });
+    const resultReloadMs = Date.now() - reloadStart;
+
     // Verify Rematch button resets cleanly back to lobby with group intact!
     await desktop.click('#btn-rematch');
-    await desktop.waitForSelector('.lobby-code', { timeout: 5000 });
-    await phone.waitForSelector('.lobby-code', { timeout: 5000 });
+    // Both software-rendered browsers can be building fresh map previews on return.
+    await Promise.all([desktop, phone].map(async (page) => {
+      const code = page.locator('.lobby-code');
+      await code.waitFor({ state: 'visible' });
+      if ((await code.innerText()).trim() !== roomCode) throw new Error('Rematch lost the original room');
+    }));
+
+    // Simulate the end of the idle window without changing the client clocks.
+    room.lastActivityAt = Date.now() - (LOBBY_IDLE_TIMEOUT_SEC - 50) * 1000;
+    await phone.waitForSelector('text=Room closing in one minute');
+    room.lastActivityAt -= 51_000;
+    for (const page of [desktop, phone]) {
+      await page.waitForSelector('#input-nick');
+      const saved = await page.evaluate(() => sessionStorage.getItem('rushpoint_session_v1'));
+      if (saved) throw new Error('Idle expiry must clear the saved session');
+    }
 
     // Clean summary
     const report = {
@@ -292,6 +321,7 @@ async function main() {
       phoneTouchMetrics: btnMetrics,
       multiTouch: { movedDist: Number(movedDist.toFixed(2)), ammoUsed, yawDeltaRad: Number(yawChanged.toFixed(3)) },
       resultScreenShown: hasResult > 0,
+      resultReloadMs,
       screenshotsSaved: [
         'desktop-menu.png',
         'desktop-lobby.png',

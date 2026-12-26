@@ -85,7 +85,7 @@ The repository includes a ready-to-deploy [`render.yaml`](./render.yaml) configu
 ### Operational Notes for Render Free
 - **Cold starts:** Free instances sleep after inactivity. The first visitor waits ~30–60 s for the container to wake up; do not use artificial keep-awake pings.
 - **Temporary rooms only:** Room state lives strictly in RAM (no database or paid add-ons). A restart clears stale rooms; affected browsers automatically clear old `sessionStorage` tokens and offer **Create Room** or **Join Room**.
-- **One active room default:** When `MAX_ACTIVE_ROOMS=1` is occupied, additional creators receive a clear `SERVER_BUSY` message. Abandoned lobbies expire after 15 minutes, and empty rooms are removed 30 seconds after the last disconnect.
+- With `MAX_ACTIVE_ROOMS=1`, additional creators receive `SERVER_BUSY` while the room is occupied. Idle lobbies and post-match rooms close after 15 minutes with a one-minute warning. Pings do not extend the timeout. Empty rooms are removed 30 seconds after the last disconnect.
 - **Bandwidth monitoring:** Check your Render dashboard monthly egress. Each active 4v4 room transmits compact quantized 15 Hz snapshots (see `TEST_REPORT.md` for measured bytes/second).
 - **Sharing online invites:** Open the `https://*.onrender.com` URL, click **Create Room**, and share the HTTPS invite link or QR code. Local LAN and Online rooms are completely separate.
 
@@ -104,6 +104,8 @@ The repository includes a ready-to-deploy [`render.yaml`](./render.yaml) configu
 
 ## Controls
 
+Hold fire for continuous shots with the carbine or SMG. Press once per shot with the pistol, shotgun or sniper. Switching to the pistol lets you fire after drawing it while the primary weapon finishes cycling. Reduced Motion keeps the same aiming recoil.
+
 ### Desktop (Keyboard & Mouse)
 | Action | Input |
 | --- | --- |
@@ -118,7 +120,7 @@ The repository includes a ready-to-deploy [`render.yaml`](./render.yaml) configu
 ### Mobile (Landscape Two-Thumb Touch)
 - **Left side:** Floating joystick (push forward into outer ring to sprint automatically)
 - **Right side swipe:** Look around
-- **Right `FIRE` button:** Hold to fire **and drag your thumb simultaneously to track/aim**
+- Drag your thumb on the right `FIRE` button to aim while shooting.
 - **Buttons (>= 48 CSS px):** `AIM` (**Tap**, **Hold**, or **Mixed** mode selectable in Settings & HUD Editor; Hold/Mixed also support drag-to-track), `JMP`, `RLD`, `CRCH` (toggle), `SWP`, `TAB` (hold scoreboard), `≡` (menu)
 - **Settings & HUD Customizer:** Drag-and-drop touch layout editor (per-button scale, grid snap, left/right fire toggles, `AIM` mode selector, automatic left-handed joystick mirroring), separate look & aim sensitivity, FOV, volume with **Test** tone, reduced motion, Low/Medium/High quality preset, render scale, opacity, FPS/ping overlay, and manual Desktop/Touch override.
 
@@ -133,7 +135,7 @@ The repository includes a ready-to-deploy [`render.yaml`](./render.yaml) configu
 | `npm start` | Starts compiled server in Online mode (`0.0.0.0`, `PORT \|\| 3000`) |
 | `npm run lan` | Starts compiled server in offline LAN mode with IPv4 discovery |
 | `npm run typecheck` | Runs strict TypeScript checks across client, server, and tests |
-| `npm test` | Runs 84 unit tests (6 maps, sightlines, BFS paths, one-way traps, ramps, gates, anti-clip, hitboxes, FFA safe spawns, balanced weapons, validation) |
+| `npm test` | Runs unit tests for all six maps, movement, hitboxes, FFA spawns, weapon timing, input handling, room cleanup and Android hosting |
 | `npm run test:multiplayer` | Runs real production WS protocol suite across all 24 TDM combos, friendly fire, spawn protection, FFA (2–8), FFA random weapons, and edge cases |
 | `npm run test:browser` | Runs Playwright verification across desktop & phone touch viewports (external internet blocked) |
 | `npm run profile:4v4` | Runs 10-minute 8-player 4v4 soak profile + 60 s latency/jitter pass |

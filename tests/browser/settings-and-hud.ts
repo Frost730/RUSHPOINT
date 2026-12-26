@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { chromium } from 'playwright-core';
 import { createRushpointServer } from '../../src/server/server.js';
 import { discoverLanInterfaces } from '../../src/server/networkUtils.js';
+import { WEAPONS } from '../../src/shared/weapons.js';
 
 function findSystemChrome(): string | undefined {
   const candidates = [
@@ -126,6 +127,7 @@ async function main() {
     await phone.click('#btn-open-settings');
     await phone.waitForSelector('.settings-panel');
     await phone.check('#set-left-fire');
+    await phone.check('#set-reduced');
     await phone.check('#set-perf');
     await setRange(phone, 'set-op', '0.8');
     await sleep(250);
@@ -221,7 +223,7 @@ async function main() {
 
     await phone.screenshot({ path: path.join(outDir, 'phone-custom-hud-match.png') });
 
-    // Verify ONLY right fire button aims while shooting; left fire button fires WITHOUT changing yaw!
+    // Only right fire supports aiming by dragging. Both buttons still apply weapon recoil.
     const room = srv.roomManager.rooms.get(code)!;
     const phoneP = Array.from(room.players.values()).find((p) => p.name === 'PhoneP')!;
     const dragTouchButton = async (id: string) => {
@@ -238,9 +240,15 @@ async function main() {
       await cdp.detach();
     };
     const yawBeforeL = phoneP.yaw;
+    const pitchBeforeL = phoneP.pitch;
+    const shotsBeforeL = phoneP.shotSeq;
     await dragTouchButton('touch-fire-left');
     const yawAfterL = phoneP.yaw;
-    assert.ok(Math.abs(yawAfterL - yawBeforeL) < 0.01, `Left fire button MUST NOT aim/drag camera (delta=${(yawAfterL - yawBeforeL).toFixed(3)})`);
+    const shots = phoneP.shotSeq - shotsBeforeL;
+    const weapon = WEAPONS[phoneP.primary];
+    assert.ok(shots > 0 && phoneP.pitch > pitchBeforeL, 'Reduced Motion must preserve aiming recoil');
+    const yawDelta = Math.abs(Math.atan2(Math.sin(yawAfterL - yawBeforeL), Math.cos(yawAfterL - yawBeforeL)));
+    assert.ok(yawDelta <= shots * weapon.recoilYawRad * 0.5 + 0.001, 'Left fire drag exceeded weapon recoil');
     const yawBeforeR = phoneP.yaw;
     await dragTouchButton('touch-fire-right');
     const yawAfterR = phoneP.yaw;

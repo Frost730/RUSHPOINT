@@ -209,7 +209,6 @@ export class GameEngine {
   private wasSelfReloading = false;
   private lastSelfReloadPct = 0;
   private prevSelfWeapon: WeaponId = 'carbine';
-  private selfLastShotAt = 0;
   readonly liveStats = new Map<number, { kills: number; deaths: number; ping: number; primary: WeaponId }>();
   private lastJumpEdgeSent = 0;
   private lastReloadEdgeSent = 0;
@@ -229,7 +228,6 @@ export class GameEngine {
   private timeLeftSec = 360;
   private suddenDeathLeftSec = 60;
   private cameraShake = 0;
-  private currentRecoilPitch = 0;
   private previewAngle = 0;
   private worldTime = 0;
 
@@ -700,9 +698,28 @@ export class GameEngine {
     this.input.setActive(enabled, touchMode);
   }
 
+  // A new or reconnected socket starts a new sequence on the server. Do not
+  // replay predicted moves or jump/fire/reload presses from the previous one.
+  resetInputStream(): void {
+    this.input.clearInputs();
+    this.input.jEdge = this.lastJumpEdgeSent = 0;
+    this.input.rEdge = this.lastReloadEdgeSent = 0;
+    this.input.fEdge = this.lastFireEdgeSent = 0;
+    this.inputSeq = 0;
+    this.inputAccum = 0;
+    this.pendingMoves = [];
+    this.selfAlive = false;
+    this.snapshotClock = [];
+    this.serverTimeOffsetMs = null;
+    this.lastSnapArrivalMs = 0;
+    this.snapJitterMs = 0;
+    for (const actor of this.actors.values()) actor.samples = [];
+  }
+
   onMatchLoading(matchId: number, mode: GameMode, mapId: MapId, teamSize: TeamSize): void {
     this.lastMatchId = matchId;
     this.gameMode = mode;
+    this.selfAlive = false;
     this.pendingMoves = [];
     this.snapshotClock = [];
     this.serverTimeOffsetMs = null;
@@ -880,7 +897,7 @@ export class GameEngine {
           this.predErrX = 0;
           this.predErrY = 0;
           this.predErrZ = 0;
-          this.input.slot = 0; // Sync weapon slot back to newly assigned primary on respawn!
+          this.input.slot = weaponId === 'pistol' ? 1 : 0;
           this.input.setOrientation(yaw, pitch);
           this.pendingMoves = [];
           this.viewmodel.root.visible = this.inMatchMode;
@@ -1143,16 +1160,19 @@ export class GameEngine {
       const isSelf = ev.sid === this.selfId;
       const muzzleStart = this.tmpMuzzlePos.set(ox, oy, oz);
       if (isSelf) {
+        // Update the counter with the confirmed shot instead of waiting for
+        // the next 15 Hz snapshot. Never apply an old weapon's ammo to a swap.
+        if (ev.ammo !== undefined && wepId === this.selfWeapon) this.selfAmmo = ev.ammo;
+        this.selfProtected = false;
         this.viewmodel.triggerFire();
         muzzleStart.copy(this.viewmodel.getMuzzleWorldPosition());
         this.spawnShellCasing(wepId);
         this.audio.playShot(wepId, 0, 0);
         const w = WEAPONS[wepId];
+        // Aim is gameplay state. Reduced Motion only affects cosmetic shake.
+        this.input.addRecoilKick(w.recoilPitchRad * 0.55, (Math.random() - 0.5) * w.recoilYawRad);
         if (!this.getSettings().reducedMotion) {
           this.cameraShake = Math.min(0.035, this.cameraShake + (wepId === 'shotgun' ? 0.022 : 0.008));
-          const yawKick = (Math.random() - 0.5) * w.recoilYawRad * 2;
-          this.input.addRecoilKick(w.recoilPitchRad * 0.55, yawKick * 0.5);
-          this.currentRecoilPitch += w.recoilPitchRad * 0.3;
         }
       } else {
         const actor = this.actors.get(ev.sid);
@@ -1330,11 +1350,6 @@ export class GameEngine {
       this.selfJumpBufferTimer = 0.12;
     }
 
-    const edgeChanged =
-      sampledNow.jEdge > this.lastJumpEdgeSent ||
-      sampledNow.rEdge > this.lastReloadEdgeSent ||
-      sampledNow.fEdge > this.lastFireEdgeSent;
-
     // Step fixed physics ticks cleanly (handles multiple ticks if frame spiked)
     const wStats = WEAPONS[this.selfWeapon];
     if (canAct) {
@@ -1437,6 +1452,7 @@ export class GameEngine {
         this.network.send({
           v: PROTOCOL_VERSION,
           t: 'input',
+          actionOnly: true,
           seq,
           mx: sampledNow.mx,
           mz: sampledNow.mz,
@@ -1450,15 +1466,12 @@ export class GameEngine {
           rTick: this.getRenderedServerTick(nowMs),
         });
       }
-      void edgeChanged;
-      void this.selfLastShotAt;
     } else {
       this.inputAccum = Math.min(this.inputAccum, SERVER_DT);
     }
 
-    // Recoil recovery & shake decay
+    // Cosmetic camera shake decay
     this.cameraShake = Math.max(0, this.cameraShake - dt * 0.14);
-    this.currentRecoilPitch = Math.max(0, this.currentRecoilPitch - dt * 0.25);
 
     // Update FPS camera position with smooth 30 Hz -> 60/120+ Hz visual interpolation!
     const isFiringForFov = (sampledNow.flags & INPUT_FIRE) !== 0 || this.selfFireSprintTimer > 0;
@@ -1468,7 +1481,7 @@ export class GameEngine {
         ? 4.0
         : 0;
     const targetFov = isAds ? settings.fov * WEAPONS[this.selfWeapon].adsFovMult : settings.fov + sprintFovKick;
-    this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 14));
+    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 3 / wStats.adsTimeSec, dt);
     this.camera.updateProjectionMatrix();
 
     const alpha = Math.max(0, Math.min(1, this.inputAccum / SERVER_DT));

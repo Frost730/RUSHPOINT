@@ -270,7 +270,7 @@ export function createRushpointServer(options: ServerOptions) {
         const pid = session.playerId;
         session.room = null;
         session.playerId = 0;
-        room.handleDisconnect(pid, explicitLeave);
+        room.handleDisconnect(pid, explicitLeave, ws);
         if (explicitLeave) {
           roomManager.pruneRoomIfReady(room.code);
         }
@@ -278,6 +278,11 @@ export function createRushpointServer(options: ServerOptions) {
     };
 
     ws.on('message', (data, isBinary) => {
+      if (ws.readyState !== 1) return;
+      if (session.room && session.room.players.get(session.playerId)?.ws !== ws) {
+        session.room = null;
+        session.playerId = 0;
+      }
       if (isBinary) {
         sendErr(ws, 'BAD_FORMAT', 'Binary messages are not supported.');
         return;
@@ -405,7 +410,7 @@ export function createRushpointServer(options: ServerOptions) {
       session.missedPongs = 0;
       if (mode === 'lan' && session.lastPingSent > 0 && session.room && session.playerId) {
         const p: ServerPlayer | undefined = session.room.players.get(session.playerId);
-        if (p) {
+        if (p && p.ws === ws) {
           const rtt = Math.max(1, Date.now() - session.lastPingSent);
           p.ping = p.ping === 0 ? rtt : p.ping * 0.65 + rtt * 0.35;
         }

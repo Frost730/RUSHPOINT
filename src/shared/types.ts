@@ -256,6 +256,7 @@ export type PlayerSnapshotTuple = [
 export interface ShotEventPayload {
   sid: number; // shooter id
   w: number; // weapon index
+  ammo?: number; // rounds left after this shot, absent on older hosts
   ox: number; // origin cm
   oy: number;
   oz: number;
@@ -301,6 +302,7 @@ export type ClientMessage =
       v: number;
       t: 'input';
       seq: number;
+      actionOnly?: true; // immediate fire/reload sample between fixed movement steps
       mx: number; // -1..1
       mz: number; // -1..1
       yaw: number; // radians
