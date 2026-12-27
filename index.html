@@ -130,6 +130,23 @@
         transform: scaleX(0.05);
         animation: bsLoadFill 1.55s cubic-bezier(0.25, 0.85, 0.35, 1) 260ms forwards;
       }
+      .android-app #boot-splash {
+        transition-duration: 240ms;
+      }
+      .android-app .bs-title {
+        letter-spacing: 0.08em;
+        animation: bsSubIn 420ms ease 120ms forwards;
+      }
+      .android-app .bs-sub {
+        animation: bsSubIn 360ms ease 240ms forwards;
+      }
+      .android-app .bs-bar {
+        animation-delay: 160ms;
+      }
+      .android-app .bs-bar-fill {
+        animation-duration: 680ms;
+        animation-delay: 120ms;
+      }
       @media (max-height: 480px) {
         .bs-stage { width: 132px; height: 132px; margin-bottom: 2px; }
         .bs-ring-outer { width: 126px; height: 126px; }

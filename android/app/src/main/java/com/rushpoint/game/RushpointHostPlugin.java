@@ -16,6 +16,8 @@ import android.net.NetworkCapabilities;
 import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
@@ -125,6 +127,16 @@ public class RushpointHostPlugin extends Plugin {
     private Sensor gyroSensor = null;
     private final AtomicBoolean gyroEnabled = new AtomicBoolean(false);
     private boolean gyroRegistered = false;
+    private boolean paused = false;
+    private GyroCalibration gyroCorrection = new GyroCalibration();
+    private GyroCalibration calibration;
+    private PluginCall calibrationCall;
+    private final Handler gyroHandler = new Handler(Looper.getMainLooper());
+    private final Runnable calibrationTimeout = () -> {
+        synchronized (gyroLock) {
+            finishCalibrationLocked("timeout");
+        }
+    };
     private int cachedRotation = Surface.ROTATION_90;
     private long lastRotCheckNs = 0L;
     private long lastGyroNs = 0L;
@@ -139,6 +151,17 @@ public class RushpointHostPlugin extends Plugin {
             boolean needRot;
             int rot;
             synchronized (gyroLock) {
+                if (!gyroRegistered || paused) return;
+                if (calibration != null) {
+                    GyroCalibration.Result result = calibration.sample(ts, event.values[0], event.values[1], event.values[2]);
+                    if (result == GyroCalibration.Result.READY) {
+                        gyroCorrection = calibration;
+                        finishCalibrationLocked("ok");
+                    } else if (result == GyroCalibration.Result.MOVED) {
+                        finishCalibrationLocked("moved");
+                    }
+                    return;
+                }
                 if (!gyroEnabled.get()) return;
                 needRot = (lastRotCheckNs == 0L || ts - lastRotCheckNs >= GYRO_ROT_REFRESH_NS);
                 rot = cachedRotation;
@@ -149,7 +172,7 @@ public class RushpointHostPlugin extends Plugin {
 
             JSObject ev = null;
             synchronized (gyroLock) {
-                if (!gyroEnabled.get()) return;
+                if (!gyroEnabled.get() || !gyroRegistered || calibration != null) return;
                 if (needRot) {
                     cachedRotation = rot;
                     lastRotCheckNs = ts;
@@ -163,11 +186,8 @@ public class RushpointHostPlugin extends Plugin {
                 lastGyroNs = ts;
                 if (dt <= 0f || dt > 0.05f) return;
 
-                float wx = event.values[0];
-                float wy = event.values[1];
-                float dz = 0.012f;
-                if (Math.abs(wx) < dz) wx = 0f;
-                if (Math.abs(wy) < dz) wy = 0f;
+                float wx = gyroCorrection.x(event.values[0]);
+                float wy = gyroCorrection.y(event.values[1]);
 
                 // Verified via right-hand 3x3 basis mapping (turn right -> dYaw < 0, tilt up -> dPitch > 0)
                 float dYaw;
@@ -1042,6 +1062,15 @@ public class RushpointHostPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getPowerState(PluginCall call) {
+        PowerManager power = (PowerManager) getContext().getSystemService(Context.POWER_SERVICE);
+        JSObject state = new JSObject();
+        state.put("saver", power != null && power.isPowerSaveMode());
+        state.put("thermal", power != null && Build.VERSION.SDK_INT >= 29 ? power.getCurrentThermalStatus() : 0);
+        call.resolve(state);
+    }
+
+    @PluginMethod
     public void setKeepScreenOn(PluginCall call) {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", true));
         if (getActivity() != null) {
@@ -1076,15 +1105,50 @@ public class RushpointHostPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void calibrateGyro(PluginCall call) {
+        synchronized (gyroLock) {
+            ensureGyroSensorLocked();
+            if (paused || calibration != null || gyroEnabled.get() || !registerGyroListenerLocked(cachedRotation)) {
+                call.resolve(new JSObject().put("status", "unavailable"));
+                return;
+            }
+            // Only publish a complete stationary sample. Failed retries keep the previous correction.
+            calibration = new GyroCalibration();
+            calibrationCall = call;
+            gyroHandler.postDelayed(calibrationTimeout, 4000);
+        }
+    }
+
+    @PluginMethod
+    public void cancelGyroCalibration(PluginCall call) {
+        synchronized (gyroLock) {
+            finishCalibrationLocked("cancelled");
+            if (Boolean.TRUE.equals(call.getBoolean("reset", false))) gyroCorrection = new GyroCalibration();
+        }
+        call.resolve();
+    }
+
+    private void finishCalibrationLocked(String status) {
+        if (calibration == null) return;
+        gyroHandler.removeCallbacks(calibrationTimeout);
+        calibration = null;
+        PluginCall pending = calibrationCall;
+        calibrationCall = null;
+        unregisterGyroListenerLocked();
+        pending.resolve(new JSObject().put("status", status));
+    }
+
+    @PluginMethod
     public void setGyroEnabled(PluginCall call) {
         boolean want = Boolean.TRUE.equals(call.getBoolean("enabled", false));
         int initRot = want ? readDisplayRotation(Surface.ROTATION_90) : Surface.ROTATION_90;
         boolean active;
         synchronized (gyroLock) {
+            finishCalibrationLocked("cancelled");
             ensureGyroSensorLocked();
             if (want && gyroSensor != null) {
                 gyroEnabled.set(true);
-                if (!registerGyroListenerLocked(initRot)) {
+                if (!paused && !registerGyroListenerLocked(initRot)) {
                     gyroEnabled.set(false);
                 }
             } else {
@@ -1135,6 +1199,8 @@ public class RushpointHostPlugin extends Plugin {
     @Override
     protected void handleOnPause() {
         synchronized (gyroLock) {
+            paused = true;
+            finishCalibrationLocked("cancelled");
             unregisterGyroListenerLocked();
         }
         super.handleOnPause();
@@ -1143,6 +1209,9 @@ public class RushpointHostPlugin extends Plugin {
     @Override
     protected void handleOnResume() {
         super.handleOnResume();
+        synchronized (gyroLock) {
+            paused = false;
+        }
         if (gyroEnabled.get()) {
             int initRot = readDisplayRotation(Surface.ROTATION_90);
             synchronized (gyroLock) {
@@ -1167,6 +1236,8 @@ public class RushpointHostPlugin extends Plugin {
     @Override
     protected void handleOnDestroy() {
         synchronized (gyroLock) {
+            paused = true;
+            finishCalibrationLocked("cancelled");
             gyroEnabled.set(false);
             unregisterGyroListenerLocked();
         }

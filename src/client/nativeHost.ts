@@ -43,6 +43,9 @@ interface RushpointHostPluginInterface {
   sendWsBatch(opts: { items: Array<{ id: number; data: string }> }): Promise<{ ok: boolean }>;
   closeWs(opts: { id: number; code?: number; reason?: string }): Promise<{ ok: boolean }>;
   setKeepScreenOn(opts: { enabled: boolean }): Promise<{ ok: boolean }>;
+  getPowerState(): Promise<{ saver: boolean; thermal: number }>;
+  calibrateGyro(): Promise<{ status: 'ok' | 'moved' | 'timeout' | 'unavailable' | 'cancelled' }>;
+  cancelGyroCalibration(opts: { reset: boolean }): Promise<void>;
   isGyroAvailable(): Promise<{ available: boolean }>;
   setGyroEnabled(opts: { enabled: boolean }): Promise<{ enabled: boolean }>;
   vibrate(opts: { ms: number }): Promise<{ ok: boolean }>;
@@ -145,7 +148,6 @@ export class NativeHostController {
 
     this.engine.start();
     this.hosting = true;
-    void this.plugin.setKeepScreenOn({ enabled: true });
     return this.buildServerInfo();
   }
 
@@ -230,6 +232,26 @@ export class NativeHostController {
   }
 
   private gyroListener: PluginListenerHandle | null = null;
+
+  setKeepScreenOn(enabled: boolean): void {
+    void this.plugin.setKeepScreenOn({ enabled }).catch(() => {});
+  }
+
+  async getPowerState() {
+    return this.plugin.getPowerState().catch(() => null);
+  }
+
+  async calibrateGyro() {
+    try {
+      return (await this.plugin.calibrateGyro()).status;
+    } catch {
+      return 'unavailable' as const;
+    }
+  }
+
+  cancelGyroCalibration(reset = false): void {
+    void this.plugin.cancelGyroCalibration({ reset }).catch(() => {});
+  }
 
   async isGyroAvailable(): Promise<boolean> {
     try {

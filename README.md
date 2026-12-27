@@ -126,6 +126,39 @@ Hold fire for continuous shots with the carbine or SMG. Press once per shot with
 
 ---
 
+## Android performance settings
+
+**Match Frame Limit** defaults to Auto. Choose 30, 45, 60, 90 or 120 FPS to cap
+3D rendering during a match. The display and Android WebView determine the
+highest available rate. Input processing and the 30 Hz host simulation run
+independently of this setting. The menu preview renders at up to 30 FPS.
+
+**Adaptive Resolution** is off by default. With it enabled, the game starts
+at **Base Render Scale** and adjusts the 3D drawing buffer between 70% and
+150% of that starting size, up to the display's native resolution. It lowers
+resolution after sustained slow frames and raises it more gradually when
+performance recovers. The HUD stays at display resolution. Enable **Show FPS
+& Ping** to see the drawing buffer dimensions while adaptation is active.
+
+Android Battery Saver and severe thermal pressure temporarily cap matches at
+30 FPS. Moderate thermal pressure caps matches at 60 FPS. A lower user limit
+still applies. In these modes the menu preview runs at up to 15 FPS and
+adaptive resolution stays at or below the base scale. The game checks Android
+on startup, on return to the foreground and every 15 seconds while visible.
+Thermal readings require Android 10 or newer. These limits leave saved settings
+intact. The game keeps the screen awake in a room and releases it on exit.
+
+**Calibrate Gyro** appears in Settings on Android devices with a gyroscope.
+Lay the phone flat, tap the button and leave it still for two seconds. The game
+measures drift and noise for this session. Movement or interruption leaves the
+last good reading intact. Reset Defaults or restarting the app clears the
+correction. Choose **Scope On** to sample the gyroscope only while aiming down
+sights, or **Always On** to use it while playing from the hip as well.
+
+The APK uses the six thumbnails in `public/map-previews/` at startup. Run
+`npm run build:previews` after changing a map, preview camera or texture
+and before rebuilding the APK. The script renders the maps locally in Chrome.
+
 ## Available Scripts
 
 | Script | Description |
@@ -139,6 +172,7 @@ Hold fire for continuous shots with the carbine or SMG. Press once per shot with
 | `npm run test:multiplayer` | Runs real production WS protocol suite across all 24 TDM combos, friendly fire, spawn protection, FFA (2–8), FFA random weapons, and edge cases |
 | `npm run test:browser` | Runs Playwright verification across desktop & phone touch viewports (external internet blocked) |
 | `npm run profile:4v4` | Runs 10-minute 8-player 4v4 soak profile + 60 s latency/jitter pass |
+| `npm run profile:players` | Measures WebGL draws and triangles for seven nearby and distant players and each first-person weapon in Chrome. Checks detail transitions and resource cleanup. |
 
 ---
 
@@ -153,7 +187,7 @@ tests/
   unit/          # Map reachability, sightline, ramp, gate, physics & validation tests
   multiplayer/   # Real WS tests across all 24 combos, reconnect, simultaneous hits, restarts
   browser/       # Dual-context Playwright LAN invite, screenshot & multi-touch verification
-  profile/       # 10-minute 4v4 soak & latency/jitter telemetry profiler
+  profile/       # 4v4 host, latency, jitter and isolated player rendering benchmarks
 public/
   audio/         # Offline CC0 weapon firing & reload clips (see CREDITS.txt)
 scripts/

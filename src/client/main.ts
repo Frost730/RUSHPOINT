@@ -23,6 +23,7 @@ import type {
 import { normalizeRoomCode, sanitizeNickname } from '../shared/validation.js';
 import { PRIMARY_WEAPONS, WEAPONS } from '../shared/weapons.js';
 import { GameEngine, type HudFrameData } from './engine.js';
+import { FRAME_LIMITS, parseFrameLimit, powerMode, type PowerMode } from './framePacing.js';
 import { preloadMapTextures } from './materials.js';
 import { NetworkClient } from './network.js';
 import type { DiscoveredLanRoom, NativeHostController } from './nativeHost.js';
@@ -72,8 +73,14 @@ class RushpointApp {
   private androidScanning = false;
   private androidDiscoveredRooms: DiscoveredLanRoom[] = [];
   private nativeHost: NativeHostController | null = null;
+  private keepScreenOn = false;
+  private powerMode: PowerMode = 'normal';
+  private powerCheckPending = false;
   private gyroAvailable = false;
-  private gyroActive = false;
+  private gyroEligible = false;
+  private gyroRequested = false;
+  private calibrating = false;
+  private gyroCalibrated = false;
   private gyroReqSeq = 0;
   private lanRefreshTimer: number | null = null;
   private lanRefreshInFlight = false;
@@ -207,16 +214,27 @@ class RushpointApp {
     this.buildStaticShell();
 
     if (this.isAndroidApp) {
+      document.documentElement.classList.add('android-app');
+      // Packaged thumbnails avoid six temporary worlds and synchronous GPU readbacks.
+      for (const map of MAP_LIST) this.mapThumbUrls.set(map.id, './map-previews/' + map.id + '.jpg');
+      preloadMapTextures();
       window.addEventListener('rushpoint:back', () => this.handleAndroidBack());
       document.addEventListener('visibilitychange', () => {
+        if (document.hidden) this.requestGyro(false);
+        else void this.refreshPowerState();
         if (!document.hidden && this.screen === 'lobby' && this.nativeHost?.isHosting()) {
           void this.refreshAndroidLanInfo();
         }
       });
     }
 
+    void this.initializeGame();
+  }
+
+  private async initializeGame(): Promise<void> {
     try {
       this.engine = new GameEngine({
+        preparedRenderer: this.isAndroidApp ? await GameEngine.prepareAndroidRenderer(this.canvas) : undefined,
         canvas: this.canvas,
         network: this.network,
         getSettings: () => this.settings,
@@ -236,6 +254,7 @@ class RushpointApp {
           // Handled smoothly inside HUD frame update
         },
       });
+      await this.engine.ready;
     } catch (err) {
       this.dismissBootSplash(true);
       this.renderWebGlError(String(err));
@@ -245,20 +264,7 @@ class RushpointApp {
     // Safety fallback so the animated boot splash never lingers if initialization stalls
     window.setTimeout(() => this.dismissBootSplash(false), 3800);
 
-    // Allow untextured previews after 600 ms if texture loading is slow.
-    const enablePreviews = () => {
-      this.previewsReady = true;
-      this.scheduleMapPreview();
-    };
-    const thumbFallback = window.setTimeout(enablePreviews, 600);
-    preloadMapTextures(() => {
-      window.clearTimeout(thumbFallback);
-      if (this.mapThumbUrls.size) {
-        this.engine?.clearMapThumbCache();
-        this.mapThumbUrls.clear();
-      }
-      enablePreviews();
-    });
+    if (!this.isAndroidApp) this.prepareLivePreviews();
 
     this.engine.input.attachTouchOverlay({
       root: this.touchLayer,
@@ -426,6 +432,23 @@ class RushpointApp {
     };
   }
 
+  private prepareLivePreviews(): void {
+    // Allow untextured previews after 600 ms if texture loading is slow.
+    const enablePreviews = () => {
+      this.previewsReady = true;
+      this.scheduleMapPreview();
+    };
+    const thumbFallback = window.setTimeout(enablePreviews, 600);
+    preloadMapTextures(() => {
+      window.clearTimeout(thumbFallback);
+      if (this.mapThumbUrls.size) {
+        this.engine?.clearMapThumbCache();
+        this.mapThumbUrls.clear();
+      }
+      enablePreviews();
+    });
+  }
+
   // Generating a preview builds a 3D world and reads pixels back from the GPU.
   // Prioritize reconnects and only do this work while the map picker is visible.
   private scheduleMapPreview(): void {
@@ -450,13 +473,15 @@ class RushpointApp {
       try {
         const mod = await import('./nativeHost.js');
         this.nativeHost = new mod.NativeHostController();
-        this.serverInfo = await this.nativeHost.refreshInterfaces();
+        void this.refreshPowerState();
+        window.setInterval(() => void this.refreshPowerState(), 15_000);
         this.gyroAvailable = await this.nativeHost.isGyroAvailable();
         if (this.gyroAvailable) {
           await this.nativeHost.attachGyroListener((dyaw, dpitch) => {
             this.engine?.input.applyGyroDelta(dyaw, dpitch);
           });
         }
+        this.serverInfo = await this.nativeHost.refreshInterfaces();
       } catch {
         this.serverInfo = {
           ...this.serverInfo,
@@ -501,6 +526,38 @@ class RushpointApp {
     }
   }
 
+  private async refreshPowerState(): Promise<void> {
+    if (document.hidden || this.powerCheckPending || !this.nativeHost) return;
+    this.powerCheckPending = true;
+    const state = await this.nativeHost.getPowerState();
+    this.powerCheckPending = false;
+    if (!state) return;
+    this.powerMode = powerMode(state.saver, state.thermal);
+    this.engine?.setPowerMode(this.powerMode);
+    const hint = document.getElementById('power-hint');
+    if (hint) hint.textContent = this.powerHint();
+  }
+
+  private powerHint(): string {
+    switch (this.powerMode) {
+      case 'saver': return 'Battery Saver limits matches to 30 FPS.';
+      case 'warm': return 'Android reports moderate heat. Matches are limited to 60 FPS.';
+      case 'hot': return 'Android reports high heat. Matches are limited to 30 FPS.';
+      default: return 'Battery Saver or heat can temporarily lower the frame limit.';
+    }
+  }
+
+  private requestGyro(enabled: boolean): void {
+    if (!this.nativeHost || enabled === this.gyroRequested) return;
+    this.gyroRequested = enabled;
+    const seq = ++this.gyroReqSeq;
+    void this.nativeHost.setGyroEnabled(enabled).then(active => {
+      if (this.gyroReqSeq === seq && enabled && !active) {
+        this.showToast('Gyroscope unavailable. Touch aiming is still active.', 'info', 2400);
+      }
+    });
+  }
+
   private isTouchActive(): boolean {
     if (this.settings.inputMode === 'touch') return true;
     if (this.settings.inputMode === 'desktop') return false;
@@ -523,16 +580,13 @@ class RushpointApp {
       this.room !== null &&
       (this.room.phase === 'playing' || this.room.phase === 'sudden_death' || this.room.phase === 'countdown');
     this.engine?.setControlsEnabled(enableControls, touch);
-    if (this.isAndroidApp) {
-      const wantGyro = this.gyroAvailable && enableControls && touch && this.settings.gyroMode !== 'off';
-      if (wantGyro !== this.gyroActive) {
-        this.gyroActive = wantGyro;
-        const seq = ++this.gyroReqSeq;
-        void this.nativeHost?.setGyroEnabled(wantGyro).then((actual) => {
-          if (seq === this.gyroReqSeq && actual !== this.gyroActive) {
-            this.gyroActive = actual;
-          }
-        });
+    if (this.nativeHost) {
+      this.gyroEligible = this.gyroAvailable && enableControls && touch && this.settings.gyroMode !== 'off';
+      if (!this.gyroEligible) this.requestGyro(false);
+      const inRoom = this.room !== null;
+      if (this.keepScreenOn !== inRoom) {
+        this.keepScreenOn = inRoom;
+        this.nativeHost.setKeepScreenOn(inRoom);
       }
     }
   }
@@ -856,13 +910,15 @@ class RushpointApp {
       this.bootSplashDismissed = true;
       return;
     }
-    const minMs = immediate ? 0 : this.isAndroidApp ? 1750 : 280;
+    // Android's shorter intro runs in parallel with loading. Dismiss only
+    // after the first scene draw and the native menu have finished initializing.
+    const minMs = immediate ? 0 : this.isAndroidApp ? 800 : 280;
     const elapsed = performance.now() - this.bootStartedAt;
     const wait = Math.max(0, minMs - elapsed);
     this.bootSplashDismissed = true;
     window.setTimeout(() => {
       el.classList.add('is-leaving');
-      window.setTimeout(() => el.remove(), 480);
+      window.setTimeout(() => el.remove(), this.isAndroidApp ? 260 : 480);
     }, wait);
   }
 
@@ -2106,7 +2162,40 @@ class RushpointApp {
     document.getElementById('btn-pause-leave')!.addEventListener('click', () => this.leaveRoom());
   }
 
+  private cancelCalibration(reset = false): void {
+    if (this.calibrating) {
+      const button = document.querySelector<HTMLButtonElement>('#btn-calibrate-gyro');
+      const status = document.getElementById('gyro-status');
+      if (button) button.disabled = false;
+      if (status) status.textContent = 'Calibration cancelled.';
+    }
+    if (this.calibrating || reset) this.nativeHost?.cancelGyroCalibration(reset);
+    if (reset) this.gyroCalibrated = false;
+    this.calibrating = false;
+  }
+
+  private async calibrateGyro(button: HTMLButtonElement): Promise<void> {
+    const status = document.getElementById('gyro-status');
+    if (!status || !this.nativeHost || this.calibrating) return;
+    this.calibrating = true;
+    button.disabled = true;
+    status.textContent = 'Keep the phone still for two seconds…';
+    const result = await this.nativeHost.calibrateGyro();
+    if (!button.isConnected || !this.calibrating) return;
+    this.calibrating = false;
+    button.disabled = false;
+    if (result === 'ok') this.gyroCalibrated = true;
+    status.textContent = {
+      ok: 'Calibrated for this session.',
+      moved: 'Motion detected. Set the phone down and try again.',
+      unavailable: 'Gyroscope unavailable. Try again when the game is active.',
+      timeout: 'Too few sensor readings. Try again.',
+      cancelled: 'Calibration cancelled.',
+    }[result];
+  }
+
   private renderSettings(): void {
+    this.cancelCalibration();
     if (!this.showSettings) {
       this.settingsOverlay.classList.add('hidden');
       this.syncControlState();
@@ -2144,8 +2233,21 @@ class RushpointApp {
             </select>
           </div>
           <div class="setting-row">
-            <label class="field-label">Render Scale: <span id="lbl-rs">${Math.round(s.renderScale * 100)}%</span></label>
+            <label class="field-label" for="set-rs">Base Render Scale <span id="lbl-rs">${Math.round(s.renderScale * 100)}%</span></label>
             <input id="set-rs" type="range" min="0.5" max="1" step="0.05" value="${s.renderScale}" />
+          </div>
+          <div class="setting-row">
+            <label class="field-label" for="set-fps">Match Frame Limit</label>
+            <select id="set-fps" class="select-input" style="min-height:36px;">
+              ${FRAME_LIMITS.map(limit =>
+                `<option value="${limit}" ${s.frameLimit === limit ? 'selected' : ''}>${limit ? limit + ' FPS' : 'Auto (display rate)'}</option>`
+              ).join('')}
+            </select>
+            ${this.isAndroidApp ? `<span class="setting-hint" id="power-hint">${this.powerHint()}</span>` : ''}
+          </div>
+          <div class="setting-row">
+            <label class="setting-check"><input id="set-adaptive" type="checkbox" ${s.adaptiveResolution ? 'checked' : ''} /> Adaptive Resolution</label>
+            <span class="setting-hint">Adjusts match resolution with frame rate. Keeps the HUD sharp.</span>
           </div>
 
           <div class="settings-section-title">Controls &amp; Sensitivity</div>
@@ -2205,7 +2307,12 @@ class RushpointApp {
           <div class="setting-row">
             <label class="field-label">Gyro ADS: <span id="lbl-ga">${s.gyroAdsSens.toFixed(2)}</span></label>
             <input id="set-ga" type="range" min="0.2" max="3" step="0.05" value="${s.gyroAdsSens}" ${this.gyroAvailable ? '' : 'disabled'} />
-          </div>`
+          </div>
+          ${this.gyroAvailable ? `
+          <div class="gyro-calibration">
+            <button class="btn btn-sm" id="btn-calibrate-gyro" type="button" aria-describedby="gyro-status">Calibrate Gyro</button>
+            <span class="setting-hint" role="status" id="gyro-status">${this.gyroCalibrated ? 'Calibrated for this session.' : 'Lay the phone flat and keep it still for two seconds.'}</span>
+          </div>` : ''}`
               : ''
           }
           <div class="setting-row" style="grid-column: 1 / -1;flex-direction:row;flex-wrap:wrap;gap:10px 18px;align-items:center;">
@@ -2250,9 +2357,11 @@ class RushpointApp {
       this.engine?.audio.playTestTone();
     });
     document.getElementById('btn-customize-hud')!.addEventListener('click', () => {
+      this.cancelCalibration();
       this.openHudEditor();
     });
     document.getElementById('btn-reset-settings')!.addEventListener('click', () => {
+      this.cancelCalibration(true);
       const keepNick = this.settings.nickname;
       const keepPrimary = this.settings.primary;
       this.settings = { ...defaultSettings(), nickname: keepNick, primary: keepPrimary };
@@ -2312,10 +2421,20 @@ class RushpointApp {
       this.settings.quality = (e.target as HTMLSelectElement).value as QualityPreset;
       applyGraphics();
     });
+    document.getElementById('set-fps')!.addEventListener('change', (e) => {
+      this.settings.frameLimit = parseFrameLimit(Number((e.target as HTMLSelectElement).value));
+      applyGraphics();
+    });
+    document.getElementById('set-adaptive')!.addEventListener('change', (e) => {
+      this.settings.adaptiveResolution = (e.target as HTMLInputElement).checked;
+      applyGraphics();
+    });
     document.getElementById('set-aim-mode')!.addEventListener('change', (e) => {
       this.settings.touchAimMode = (e.target as HTMLSelectElement).value as TouchAimMode;
       applyUiOnly();
     });
+    const calibrate = document.querySelector<HTMLButtonElement>('#btn-calibrate-gyro');
+    calibrate?.addEventListener('click', () => void this.calibrateGyro(calibrate));
     document.getElementById('set-gyro-mode')?.addEventListener('change', (e) => {
       this.settings.gyroMode = (e.target as HTMLSelectElement).value as GyroMode;
       applyUiOnly();
@@ -2650,6 +2769,9 @@ class RushpointApp {
   private updateHud(d: HudFrameData): void {
     const refs = this.hudRefs;
     if (!refs || this.screen !== 'playing') return;
+    if (this.gyroEligible) {
+      this.requestGyro(!document.hidden && d.alive && (this.settings.gyroMode === 'always' || d.ads));
+    }
     const c = this.hudCache;
 
     if (d.mode === 'ffa') {
@@ -2719,7 +2841,9 @@ class RushpointApp {
 
     refs.perf.classList.toggle('hidden', !this.settings.showPerf);
     if (this.settings.showPerf) {
-      const perfStr = `${d.fps} FPS · ${d.ping} ms`;
+      const size = this.settings.adaptiveResolution ? ` · ${this.canvas.width}×${this.canvas.height}` : '';
+      const power = this.powerMode === 'normal' ? '' : this.powerMode === 'saver' ? ' · Saver' : ' · Heat';
+      const perfStr = `${d.fps || '…'} FPS · ${d.ping} ms${size}${power}`;
       if (c.perf !== perfStr) { c.perf = perfStr; refs.perf.textContent = perfStr; }
     }
     if (this.showScoreboard) {

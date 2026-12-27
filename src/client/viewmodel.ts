@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { TEAM_COLORS } from '../shared/constants.js';
 import { WEAPONS } from '../shared/weapons.js';
 import type { TeamId, WeaponId } from '../shared/types.js';
-import { buildDetailedWeapon, createWeaponMaterials, type BuiltWeapon } from './weaponMeshes.js';
+import { buildDetailedWeapon, type BuiltWeapon, type WeaponMaterials } from './weaponMeshes.js';
 
 export class Viewmodel {
   readonly root = new THREE.Group();
@@ -32,7 +32,7 @@ export class Viewmodel {
   private geos: THREE.BufferGeometry[] = [];
   private mats: THREE.Material[] = [];
 
-  constructor(enablePointLight: boolean) {
+  constructor(enablePointLight: boolean, materials: WeaponMaterials) {
     this.root.add(this.gunAnchor);
 
     this.sleeveMat = this.trackMat(new THREE.MeshStandardMaterial({ color: TEAM_COLORS[0], flatShading: true, roughness: 0.72 }));
@@ -40,21 +40,15 @@ export class Viewmodel {
     this.gloveMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#202B34', flatShading: true, roughness: 0.86 }));
     this.skinMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#D8B296', flatShading: true, roughness: 0.85 }));
 
-    const wMats = createWeaponMaterials();
-    this.mats.push(...wMats.list);
-
     this.models = {
-      carbine: buildDetailedWeapon('carbine', wMats.mats, true),
-      smg: buildDetailedWeapon('smg', wMats.mats, true),
-      shotgun: buildDetailedWeapon('shotgun', wMats.mats, true),
-      sniper: buildDetailedWeapon('sniper', wMats.mats, true),
-      pistol: buildDetailedWeapon('pistol', wMats.mats, true),
+      carbine: buildDetailedWeapon('carbine', materials),
+      smg: buildDetailedWeapon('smg', materials),
+      shotgun: buildDetailedWeapon('shotgun', materials),
+      sniper: buildDetailedWeapon('sniper', materials),
+      pistol: buildDetailedWeapon('pistol', materials),
     };
-    for (const [id, bw] of Object.entries(this.models)) {
-      bw.group.visible = id === 'carbine';
-      this.geos.push(...bw.geos);
-      this.gunAnchor.add(bw.group);
-    }
+    for (const bw of Object.values(this.models)) this.geos.push(...bw.geos);
+    this.gunAnchor.add(this.models[this.activeWeapon].group);
 
     const buildArmRig = (side: 'left' | 'right') => {
       const g = new THREE.Group();
@@ -140,15 +134,13 @@ export class Viewmodel {
   }
 
   setWeapon(weapon: WeaponId): void {
-    if (weapon !== this.activeWeapon) {
-      this.activeWeapon = weapon;
-      this.swapDip = 1.0;
-      this.pumpTimer = 0;
-      this.boltTimer = 0;
-    }
-    for (const [id, bw] of Object.entries(this.models)) {
-      bw.group.visible = id === weapon;
-    }
+    if (weapon === this.activeWeapon) return;
+    this.gunAnchor.remove(this.models[this.activeWeapon].group);
+    this.activeWeapon = weapon;
+    this.gunAnchor.add(this.models[weapon].group);
+    this.swapDip = 1.0;
+    this.pumpTimer = 0;
+    this.boltTimer = 0;
     this.positionArmsForWeapon(weapon);
   }
 

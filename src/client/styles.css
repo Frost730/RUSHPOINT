@@ -255,6 +255,12 @@ input[type='text'] {
   box-shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
 }
 
+/* Blurring the live WebGL preview requires an extra full panel pass per frame. */
+.android-app .panel {
+  backdrop-filter: none;
+  background: rgba(14, 34, 56, 0.94);
+}
+
 /* Keep the match outcome below the fixed mode and settings buttons. */
 .screen.result-screen {
   padding-top: calc(54px + var(--safe-top));
@@ -935,6 +941,19 @@ input[type='text'] {
 .setting-row input[type='range'] {
   width: 100%;
   accent-color: var(--orange);
+}
+
+.gyro-calibration {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+
+.setting-hint {
+  color: var(--ivory-muted);
+  font-size: 12px;
+  line-height: 1.3;
 }
 
 .setting-check {

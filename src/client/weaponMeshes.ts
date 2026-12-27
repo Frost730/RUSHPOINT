@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { WeaponId } from '../shared/types.js';
 
 export interface BuiltWeapon {
@@ -57,6 +58,36 @@ export function createWeaponMaterials(): { mats: WeaponMaterials; list: THREE.Ma
     cyanAccent: new THREE.MeshStandardMaterial({ color: '#22B8CF', flatShading: true, roughness: 0.5, metalness: 0.15 }),
   };
   return { mats: m, list: Object.values(m) };
+}
+
+// Only combine siblings with the same opaque finish. A magazine, slide, bolt
+// or pump stays on its own pivot, and lenses keep their transparency order.
+function batchViewWeapon(group: THREE.Group, geos: THREE.BufferGeometry[]): void {
+  const batches = new Map<THREE.Material, THREE.Mesh[]>();
+  for (const part of group.children) {
+    if (part instanceof THREE.Group) batchViewWeapon(part, geos);
+    if (!(part instanceof THREE.Mesh)) continue;
+    if (part.material.transparent) {
+      geos.push(part.geometry);
+      continue;
+    }
+    let batch = batches.get(part.material);
+    if (!batch) batches.set(part.material, batch = []);
+    batch.push(part);
+  }
+  for (const [material, pieces] of batches) {
+    if (pieces.length === 1) {
+      geos.push(pieces[0].geometry);
+      continue;
+    }
+    const geometry = mergeGeometries(pieces.map(piece => {
+      piece.updateMatrix();
+      return piece.geometry.applyMatrix4(piece.matrix);
+    }));
+    group.remove(...pieces);
+    group.add(new THREE.Mesh(geometry, material));
+    geos.push(geometry);
+  }
 }
 
 export function buildDetailedWeapon(
@@ -435,5 +466,9 @@ export function buildDetailedWeapon(
     rightHandLocal = new THREE.Vector3(0, -0.056, 0.005);
   }
 
+  if (isFirstPerson) {
+    geos.length = 0;
+    batchViewWeapon(group, geos);
+  }
   return { group, muzzleLocal, ejectLocal, leftHandLocal, rightHandLocal, pumpPart, slidePart, boltPart, magPart, geos, mats };
 }

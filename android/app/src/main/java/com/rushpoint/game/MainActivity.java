@@ -1,78 +1,73 @@
 package com.rushpoint.game;
 
+import android.app.Activity;
+import android.content.Intent;
 import android.os.Bundle;
-import android.view.WindowManager;
-import android.view.animation.AccelerateInterpolator;
+import android.util.Log;
 
-import androidx.activity.EdgeToEdge;
-import androidx.activity.OnBackPressedCallback;
 import androidx.core.splashscreen.SplashScreen;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewOutcomeReceiver;
+import androidx.webkit.WebViewStartUpConfig;
+import androidx.webkit.WebViewStartUpResult;
+import androidx.webkit.WebViewStartupException;
 
-import com.getcapacitor.BridgeActivity;
+import java.util.concurrent.ForkJoinPool;
 
-public class MainActivity extends BridgeActivity {
+// Capacitor inflates a WebView synchronously in BridgeActivity.onCreate.
+// Keep the launcher lightweight until the provider is ready, then transfer
+// the system splash to the game without leaving a launcher on the back stack.
+public final class MainActivity extends Activity {
+    private boolean ready;
+    private boolean resumed;
+    private final Runnable fallback = this::onWebViewReady;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        SplashScreen splashScreen = SplashScreen.installSplashScreen(this);
-        // Smooth cross-fade from Android OS splash into the matching #0E2238 animated HTML boot splash
-        splashScreen.setOnExitAnimationListener(splashViewProvider -> {
-            splashViewProvider.getView()
-                .animate()
-                .alpha(0f)
-                .scaleX(1.06f)
-                .scaleY(1.06f)
-                .setDuration(280L)
-                .setInterpolator(new AccelerateInterpolator())
-                .withEndAction(splashViewProvider::remove)
-                .start();
-        });
-
-        registerPlugin(RushpointHostPlugin.class);
+        SplashScreen splash = SplashScreen.installSplashScreen(this);
         super.onCreate(savedInstanceState);
-        EdgeToEdge.enable(this);
+        splash.setKeepOnScreenCondition(() -> true);
+        getWindow().getDecorView().postDelayed(fallback, 2500);
+        WebViewStartUpConfig config = new WebViewStartUpConfig.Builder(ForkJoinPool.commonPool())
+                .setShouldRunUiThreadStartUpTasks(true)
+                .build();
+        WebViewCompat.startUpWebView(getApplicationContext(), config,
+                new WebViewOutcomeReceiver<WebViewStartUpResult, WebViewStartupException>() {
+                    @Override public void onResult(WebViewStartUpResult result) {
+                        onWebViewReady();
+                    }
 
-        // Keep screen on during active play & fill cutout areas on modern phones
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams lp = getWindow().getAttributes();
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            getWindow().setAttributes(lp);
-        }
-        hideSystemBars();
-
-        // Forward hardware back button to the web UI (pause menu / close modal / leave)
-        getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
-            @Override
-            public void handleOnBackPressed() {
-                if (getBridge() != null && getBridge().getWebView() != null) {
-                    getBridge().getWebView().evaluateJavascript(
-                        "window.dispatchEvent(new CustomEvent('rushpoint:back'));",
-                        null
-                    );
-                } else {
-                    finish();
-                }
-            }
-        });
+                    @Override public void onError(WebViewStartupException error) {
+                        Log.w("Rushpoint", "WebView warmup unavailable, using normal startup", error);
+                        onWebViewReady();
+                    }
+                });
     }
 
-    @Override
-    public void onWindowFocusChanged(boolean hasFocus) {
-        super.onWindowFocusChanged(hasFocus);
-        if (hasFocus) {
-            hideSystemBars();
-        }
+    private void onWebViewReady() {
+        ready = true;
+        if (resumed) openGame();
     }
 
-    private void hideSystemBars() {
-        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
-        if (controller != null) {
-            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            controller.hide(WindowInsetsCompat.Type.systemBars());
-        }
+    private void openGame() {
+        if (isFinishing() || isDestroyed()) return;
+        startActivity(new Intent(this, GameActivity.class).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
+        finish();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        resumed = true;
+        if (ready) openGame();
+    }
+
+    @Override protected void onPause() {
+        resumed = false;
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
+        getWindow().getDecorView().removeCallbacks(fallback);
+        super.onDestroy();
     }
 }

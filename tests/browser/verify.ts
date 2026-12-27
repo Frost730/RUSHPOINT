@@ -58,6 +58,35 @@ async function main() {
   const phoneErrors: string[] = [];
 
   try {
+    // Exercise the APK startup path without a device. Do not use a timing
+    // threshold here, as browser tests can run with software WebGL.
+    const startup = await phoneBrowser.newPage({ viewport: { width: 844, height: 390 }, hasTouch: true });
+    startup.on('pageerror', err => phoneErrors.push(err.message));
+    await startup.addInitScript(() => {
+      Object.assign(window, {
+        Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android' },
+      });
+      const draw = WebGL2RenderingContext.prototype.drawElements;
+      WebGL2RenderingContext.prototype.drawElements = function (...args) {
+        if (this.canvas instanceof HTMLCanvasElement && this.canvas.id === 'game-canvas' && !this.canvas.dataset.drawn) {
+          this.canvas.dataset.drawn = 'yes';
+        }
+        draw.apply(this, args);
+      };
+    });
+    await startup.goto(hostUrl);
+    await startup.waitForSelector('.android-app #btn-create-room');
+    await startup.waitForSelector('#boot-splash', { state: 'detached' });
+    const ready = await startup.evaluate(() => {
+      const panel = document.querySelector('.screen .panel')!;
+      const maps = Array.from(document.querySelectorAll<HTMLImageElement>('[data-map-thumb]'));
+      return getComputedStyle(panel).backdropFilter === 'none' &&
+        document.getElementById('game-canvas')?.dataset.drawn === 'yes' &&
+        maps.length === 6 && maps.every(img => img.naturalWidth > 0 && img.src.includes('/map-previews/'));
+    });
+    if (!ready) throw new Error('Android startup failed to present the arena and six packaged previews without blur');
+    await startup.close();
+
     // 1. Desktop Browser Context (1280x720) — fresh cache
     const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const desktop = await desktopCtx.newPage();
