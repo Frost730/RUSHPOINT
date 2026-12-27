@@ -7,6 +7,7 @@ import { buildDetailedWeapon, type BuiltWeapon, type WeaponMaterials } from './w
 export class Viewmodel {
   readonly root = new THREE.Group();
   private gunAnchor = new THREE.Group();
+  private readonly gunVisuals = new THREE.Group();
   private models: Record<WeaponId, BuiltWeapon>;
   private muzzleFlashGroup = new THREE.Group();
   private muzzleLight: THREE.PointLight | null = null;
@@ -34,6 +35,7 @@ export class Viewmodel {
 
   constructor(enablePointLight: boolean, materials: WeaponMaterials) {
     this.root.add(this.gunAnchor);
+    this.gunAnchor.add(this.gunVisuals);
 
     this.sleeveMat = this.trackMat(new THREE.MeshStandardMaterial({ color: TEAM_COLORS[0], flatShading: true, roughness: 0.72 }));
     this.cuffMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#10243B', flatShading: true, roughness: 0.78 }));
@@ -48,7 +50,7 @@ export class Viewmodel {
       pistol: buildDetailedWeapon('pistol', materials),
     };
     for (const bw of Object.values(this.models)) this.geos.push(...bw.geos);
-    this.gunAnchor.add(this.models[this.activeWeapon].group);
+    this.gunVisuals.add(this.models[this.activeWeapon].group);
 
     const buildArmRig = (side: 'left' | 'right') => {
       const g = new THREE.Group();
@@ -76,8 +78,8 @@ export class Viewmodel {
 
     this.rightArmGroup = buildArmRig('right');
     this.leftArmGroup = buildArmRig('left');
-    this.gunAnchor.add(this.rightArmGroup);
-    this.gunAnchor.add(this.leftArmGroup);
+    this.gunVisuals.add(this.rightArmGroup);
+    this.gunVisuals.add(this.leftArmGroup);
     this.positionArmsForWeapon('carbine');
 
     // Multi-lobed glowing muzzle flash star + white hot inner core
@@ -101,7 +103,7 @@ export class Viewmodel {
     core.scale.set(0.9, 0.9, 1.5);
     this.muzzleFlashGroup.add(core);
     this.muzzleFlashGroup.visible = false;
-    this.gunAnchor.add(this.muzzleFlashGroup);
+    this.gunVisuals.add(this.muzzleFlashGroup);
 
     if (enablePointLight) {
       this.muzzleLight = new THREE.PointLight('#FFB74D', 0, 6.5);
@@ -135,9 +137,9 @@ export class Viewmodel {
 
   setWeapon(weapon: WeaponId): void {
     if (weapon === this.activeWeapon) return;
-    this.gunAnchor.remove(this.models[this.activeWeapon].group);
+    this.gunVisuals.remove(this.models[this.activeWeapon].group);
     this.activeWeapon = weapon;
-    this.gunAnchor.add(this.models[weapon].group);
+    this.gunVisuals.add(this.models[weapon].group);
     this.swapDip = 1.0;
     this.pumpTimer = 0;
     this.boltTimer = 0;
@@ -198,7 +200,6 @@ export class Viewmodel {
     this.muzzleFlashGroup.visible = true;
     if (this.muzzleLight) {
       this.muzzleLight.position.copy(bw.muzzleLocal);
-      this.muzzleLight.intensity = 3.8;
     }
   }
 
@@ -224,7 +225,6 @@ export class Viewmodel {
       this.flashTimer -= dt;
       if (this.flashTimer <= 0) {
         this.muzzleFlashGroup.visible = false;
-        if (this.muzzleLight) this.muzzleLight.intensity = 0;
       }
     }
 
@@ -286,8 +286,12 @@ export class Viewmodel {
       bw.magPart.position.y = -0.045 - magDrop * 0.115;
     }
 
-    // Hide 3D sniper mesh cleanly while fully zoomed into telescopic scope reticle!
-    this.gunAnchor.visible = !(this.activeWeapon === 'sniper' && this.adsBlend > 0.72 && !reloading);
+    // Removing a light at scope entry changes the shader variant for the whole arena.
+    // Hide only the gun and arms, keeping the muzzle light present but dark.
+    this.gunVisuals.visible = !(this.activeWeapon === 'sniper' && this.adsBlend > 0.72 && !reloading);
+    if (this.muzzleLight) {
+      this.muzzleLight.intensity = this.gunVisuals.visible && this.muzzleFlashGroup.visible ? 3.8 : 0;
+    }
 
     if (!reducedMotion && speed > 0.4 && !ads) {
       this.bobTime += dt * (4.6 + speed * 0.9);

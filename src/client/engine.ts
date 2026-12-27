@@ -104,11 +104,11 @@ interface PendingMove {
   speedMult: number;
 }
 
+const MAX_TRACERS = 48;
+
 interface TracerBoltFX {
   mesh: THREE.Group;
-  trailLine: THREE.Line;
-  trailGeo: THREE.BufferGeometry;
-  trailMat: THREE.LineBasicMaterial;
+  trailLine: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
   start: THREE.Vector3;
   dir: THREE.Vector3;
   dist: number;
@@ -261,6 +261,8 @@ export class GameEngine {
   private actors = new Map<number, RemoteActor>();
   private playerRoster = new Map<number, LobbyPlayerInfo>();
   private tracerBolts: TracerBoltFX[] = [];
+  private readonly idleTracers: TracerBoltFX[] = [];
+  private shotEffectsReady = false;
   private sparks: SparkFX[] = [];
   private decals: DecalFX[] = [];
   private fxGeos: THREE.BufferGeometry[] = [];
@@ -405,6 +407,7 @@ export class GameEngine {
       this.decalMat
     );
 
+    this.idleTracers.push(this.createTracer());
     this.compiledMap = getCompiledMap(MAPS['net-yard'], 1);
 
     this.input = new InputController({
@@ -469,6 +472,7 @@ export class GameEngine {
 
   private handleContextRestored = (): void => {
     this.contextLost = false;
+    this.shotEffectsReady = false;
     this.pacing.reset();
     this.renderer.shadowMap.needsUpdate = true;
     this.sunLight.shadow.needsUpdate = true;
@@ -516,6 +520,7 @@ export class GameEngine {
     this.audio.setVolume(s.volume);
     this.handleResize();
     if (shadowsChanged) {
+      this.shotEffectsReady = false;
       this.loadMap(this.currentMapId, this.currentTeamSize, true);
     }
   }
@@ -565,13 +570,47 @@ export class GameEngine {
     this.releaseVec(sp.vel);
   }
 
+  private createTracer(): TracerBoltFX {
+    const mesh = new THREE.Group();
+    mesh.add(
+      new THREE.Mesh(this.boltGlowGeo, this.boltGlowMat),
+      new THREE.Mesh(this.boltCoreGeo, this.boltCoreMat)
+    );
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.Float32BufferAttribute(6, 3).setUsage(THREE.DynamicDrawUsage));
+    return {
+      mesh,
+      trailLine: new THREE.Line(geometry, new THREE.LineBasicMaterial({ transparent: true })),
+      start: new THREE.Vector3(), dir: new THREE.Vector3(),
+      dist: 0, traveled: 0, speed: 0, life: 0, maxLife: 0,
+    };
+  }
+
   private releaseTracer(tb: TracerBoltFX): void {
-    this.scene.remove(tb.mesh);
-    this.scene.remove(tb.trailLine);
-    tb.trailGeo.dispose();
-    tb.trailMat.dispose();
-    this.releaseVec(tb.start);
-    this.releaseVec(tb.dir);
+    this.scene.remove(tb.mesh, tb.trailLine);
+    // Keep each line's geometry and material alive between shots. Disposing
+    // the last line would evict the shader, even after a successful warmup.
+    this.idleTracers.push(tb);
+  }
+
+  private prepareShotEffects(): void {
+    // Use the actual match fog, shadows and viewmodel light. Compile detached
+    // probes so preparation cannot fire a shot or put a flash on screen.
+    const effects = new THREE.Group();
+    const line = (this.idleTracers[0] ?? this.tracerBolts[0]).trailLine;
+    effects.add(
+      new THREE.Line(line.geometry, line.material),
+      new THREE.Mesh(this.brassGeo, [this.brassMat, this.shellHullMat]),
+      new THREE.Mesh(this.boltCoreGeo, this.boltCoreMat),
+      new THREE.Mesh(this.boltGlowGeo, this.boltGlowMat),
+      new THREE.Mesh(this.sparkGeo, [this.sparkMat, this.hitSparkMat, this.headSparkMat, this.shieldSparkMat]),
+      new THREE.Mesh(this.smokeGeo, this.smokeMat),
+      new THREE.Mesh(this.decalGeo, this.decalMat)
+    );
+    this.renderer.compile(effects, this.camera, this.scene);
+    // New players own new patch materials, first visible up close or through the scope.
+    for (const actor of this.actors.values()) actor.model.preparePatch(this.renderer, this.camera, this.scene);
+    this.shotEffectsReady = true;
   }
 
   private clearTransientFX(): void {
@@ -617,6 +656,7 @@ export class GameEngine {
           const model = new RemotePlayerModel(this.playerAssets, p.team, p.name, wantHex, wantSuitHex, isFfa, p.primary);
           model.group.visible = false;
           this.scene.add(model.group);
+          this.shotEffectsReady = false;
           this.actors.set(p.id, {
             id: p.id,
             name: p.name,
@@ -983,6 +1023,7 @@ export class GameEngine {
           const isFfa = this.gameMode === 'ffa';
           const model = new RemotePlayerModel(this.playerAssets, team, name, wantHex, wantSuitHex, isFfa, weaponId);
           this.scene.add(model.group);
+          this.shotEffectsReady = false;
           actor = { id, name, team, colorHex: wantHex, model, samples: [], stepAccum: 0, lastX: x, lastZ: z, smoothSpeed: 0, wasReloading: false };
           this.actors.set(id, actor);
         }
@@ -1186,52 +1227,31 @@ export class GameEngine {
         const dist = Math.max(0.2, diff.length());
         const dir = this.tmpDir.copy(diff).divideScalar(dist);
 
-        // Glowing 2-layer volumetric bolt
-        const boltGroup = new THREE.Group();
-        const core = new THREE.Mesh(this.boltCoreGeo, this.boltCoreMat);
-        const glow = new THREE.Mesh(this.boltGlowGeo, this.boltGlowMat);
-        const zScale = isSniper ? 1.85 : isShotgun ? 0.55 : 1.0;
-        core.scale.set(boltScale * 0.9, boltScale * 0.9, zScale);
-        glow.scale.set(boltScale * 0.9, boltScale * 0.9, zScale);
-        boltGroup.add(glow, core);
-        boltGroup.position.copy(muzzleStart);
-        boltGroup.quaternion.setFromUnitVectors(this.tmpZAxis, dir);
-        this.scene.add(boltGroup);
-
-        // Faint smoky tracer vapor streak
-        const trailGeo = new THREE.BufferGeometry();
-        trailGeo.setAttribute(
-          'position',
-          new THREE.Float32BufferAttribute(
-            [muzzleStart.x, muzzleStart.y, muzzleStart.z, ex, ey, ez],
-            3
-          )
-        );
-        const trailMat = new THREE.LineBasicMaterial({
-          color: isSniper ? '#FFF1C2' : isSelf ? '#FFE4A3' : '#FFB36B',
-          transparent: true,
-          opacity: isSniper ? 0.62 : isShotgun ? 0.30 : 0.42,
-        });
-        const trailLine = new THREE.Line(trailGeo, trailMat);
-        this.scene.add(trailLine);
-
-        const maxLife = isSniper ? 0.30 : isShotgun ? 0.14 : 0.22;
-        if (this.tracerBolts.length >= 48) {
+        if (this.tracerBolts.length >= MAX_TRACERS) {
           this.releaseTracer(this.tracerBolts.shift()!);
         }
-        this.tracerBolts.push({
-          mesh: boltGroup,
-          trailLine,
-          trailGeo,
-          trailMat,
-          start: this.acquireVec(muzzleStart.x, muzzleStart.y, muzzleStart.z),
-          dir: this.acquireVec(dir.x, dir.y, dir.z),
-          dist,
-          traveled: Math.min(dist, 0.9),
-          speed: isSniper ? 210 : isShotgun ? 95 : 145,
-          life: maxLife,
-          maxLife,
-        });
+        const tracer = this.idleTracers.pop() ?? this.createTracer();
+        tracer.start.copy(muzzleStart);
+        tracer.dir.copy(dir);
+        tracer.dist = dist;
+        tracer.traveled = Math.min(dist, 0.9);
+        tracer.speed = isSniper ? 210 : isShotgun ? 95 : 145;
+        tracer.life = tracer.maxLife = isSniper ? 0.30 : isShotgun ? 0.14 : 0.22;
+        const { mesh, trailLine } = tracer;
+        mesh.visible = true;
+        mesh.scale.set(boltScale * 0.9, boltScale * 0.9, isSniper ? 1.85 : isShotgun ? 0.55 : 1);
+        mesh.position.copy(muzzleStart);
+        mesh.quaternion.setFromUnitVectors(this.tmpZAxis, dir);
+
+        const position = trailLine.geometry.getAttribute('position');
+        position.setXYZ(0, muzzleStart.x, muzzleStart.y, muzzleStart.z);
+        position.setXYZ(1, ex, ey, ez);
+        position.needsUpdate = true;
+        trailLine.geometry.computeBoundingSphere();
+        trailLine.material.color.set(isSniper ? '#FFF1C2' : isSelf ? '#FFE4A3' : '#FFB36B');
+        trailLine.material.opacity = isSniper ? 0.62 : isShotgun ? 0.30 : 0.42;
+        this.scene.add(mesh, trailLine);
+        this.tracerBolts.push(tracer);
 
         this.spawnImpactFX(ex, ey, ez, dir.x, dir.y, dir.z, isShotgun, hitType);
       }
@@ -1274,7 +1294,7 @@ export class GameEngine {
         this.releaseTracer(tb);
         this.tracerBolts.splice(i, 1);
       } else {
-        tb.trailMat.opacity = (tb.life / tb.maxLife) * 0.42;
+        tb.trailLine.material.opacity = (tb.life / tb.maxLife) * 0.42;
       }
     }
 
@@ -1707,7 +1727,11 @@ export class GameEngine {
       }
     }
 
-    if (draw) this.renderer.render(this.scene, this.camera);
+    if (draw) {
+      // The first live view during countdown (or rejoin) has the right lights.
+      if (!this.shotEffectsReady && this.viewmodel.root.visible) this.prepareShotEffects();
+      this.renderer.render(this.scene, this.camera);
+    }
 
     // Emit HUD frame snapshot
     this.onHudFrame({
@@ -1754,6 +1778,11 @@ export class GameEngine {
     this.playerAssets.dispose();
     this.actors.clear();
     this.clearTransientFX();
+    for (const { trailLine } of this.idleTracers) {
+      trailLine.geometry.dispose();
+      trailLine.material.dispose();
+    }
+    this.idleTracers.length = 0;
     this.vecPool.length = 0;
     for (const g of this.fxGeos) g.dispose();
     for (const m of this.fxMats) m.dispose();
