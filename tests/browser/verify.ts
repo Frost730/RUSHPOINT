@@ -223,6 +223,33 @@ async function main() {
     });
     if (!claimed) throw new Error('Only the active game controls should suppress native touch gestures');
 
+    // Check the driver work directly. Wall-clock thresholds vary by GPU and CI load.
+    // Leave a gap long enough for every tracer from the first shot to expire.
+    const shotProbe = await desktop.evaluateHandle(() => {
+      const gl = document.querySelector<HTMLCanvasElement>('#game-canvas')!.getContext('webgl2')!;
+      const original = gl.linkProgram;
+      let links = 0;
+      gl.linkProgram = program => {
+        links++;
+        original.call(gl, program);
+      };
+      return () => {
+        gl.linkProgram = original;
+        return links;
+      };
+    });
+    for (let i = 0; i < 2; i++) {
+      const ammo = Number(await desktop.innerText('#hud-ammo-num'));
+      await desktop.mouse.click(640, 360);
+      await desktop.waitForFunction(previous =>
+        Number(document.getElementById('hud-ammo-num')!.textContent) < previous, ammo, { timeout: 5000 });
+      await desktop.waitForTimeout(450);
+    }
+    const shotLinks = await shotProbe.evaluate(stop => stop());
+    await shotProbe.dispose();
+    if (shotLinks) throw new Error(`Expected no shader links while firing, got ${shotLinks}`);
+    console.log('First and repeated shots verified without shader links.');
+
     // Verify MULTI-TOUCH simultaneous movement (pointerId 1 on left joystick) + aim & fire (pointerId 2 on right fire btn dragging!)
     const room = srv.roomManager.rooms.get(roomCode)!;
     const phonePlayer = Array.from(room.players.values()).find((p) => p.name === 'PhoneGuest')!;

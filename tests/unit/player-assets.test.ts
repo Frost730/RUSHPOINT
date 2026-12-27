@@ -50,3 +50,28 @@ test('batching preserves animated weapon parts and tracks every live mesh for di
   }
   assets.dispose();
 });
+
+test('scoping hides the gun and flash without removing the point light from the scene', () => {
+  const assets = new PlayerAssets();
+  const view = new Viewmodel(true, assets.weapons.mats);
+  const light = view.root.getObjectByProperty('isPointLight', true) as THREE.PointLight;
+  assert.ok(light);
+  view.setWeapon('sniper');
+  for (let i = 0; i < 60; i++) view.update(1 / 60, 0, true, false, false, false);
+  view.triggerFire();
+  view.update(1 / 60, 0, true, false, false, false);
+  const visible = new Set<THREE.Object3D>();
+  view.root.traverseVisible(node => visible.add(node));
+  assert.ok(visible.has(light));
+  assert.equal(light.intensity, 0);
+  assert.ok(![...visible].some(node => node instanceof THREE.Mesh));
+
+  for (let i = 0; i < 60; i++) view.update(1 / 60, 0, false, false, false, false);
+  view.triggerFire();
+  view.update(1 / 60, 0, false, false, false, false);
+  assert.ok(light.intensity > 0);
+  for (let i = 0; i < 10; i++) view.update(1 / 60, 0, false, false, false, false);
+  assert.equal(light.intensity, 0);
+  view.dispose();
+  assets.dispose();
+});

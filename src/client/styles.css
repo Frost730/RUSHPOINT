@@ -521,14 +521,6 @@ input[type='text'] {
   inset: 0;
   pointer-events: none;
   z-index: 0;
-  background: radial-gradient(
-    circle closest-side at 50% 50%,
-    transparent 0%,
-    transparent 65%,
-    rgba(6, 14, 24, 0.94) 67.5%,
-    rgba(6, 14, 24, 0.99) 88%,
-    #050d16 100%
-  );
 }
 
 .scope-ring {
@@ -540,7 +532,9 @@ input[type='text'] {
   transform: translate(-50%, -50%);
   border-radius: 50%;
   border: 3px solid rgba(22, 48, 75, 0.95);
-  box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.6), 0 0 0 2px rgba(72, 202, 228, 0.25);
+  /* Mask the area outside the lens without a full-screen radial gradient. */
+  box-shadow: inset 0 0 0 3px rgba(0, 0, 0, 0.3), 0 0 0 2px rgba(72, 202, 228, 0.25),
+    0 0 0 100vmax #050d16;
 }
 
 .scope-line-h {
@@ -563,20 +557,33 @@ input[type='text'] {
   transform: translateX(-50%);
 }
 
-.scope-ticks {
+/* Solid marks avoid compiling five gradient layers when first aiming. */
+.scope-line-v::before {
+  content: '';
   position: absolute;
-  top: 50%;
-  left: 50%;
-  width: 140px;
-  height: 140px;
-  transform: translate(-50%, -50%);
-  background:
-    linear-gradient(rgba(14, 34, 56, 0.85), rgba(14, 34, 56, 0.85)) 50% 88px / 10px 1.5px no-repeat,
-    linear-gradient(rgba(14, 34, 56, 0.85), rgba(14, 34, 56, 0.85)) 50% 106px / 14px 1.5px no-repeat,
-    linear-gradient(rgba(14, 34, 56, 0.85), rgba(14, 34, 56, 0.85)) 50% 124px / 18px 1.5px no-repeat,
-    linear-gradient(rgba(14, 34, 56, 0.85), rgba(14, 34, 56, 0.85)) 88px 50% / 1.5px 10px no-repeat,
-    linear-gradient(rgba(14, 34, 56, 0.85), rgba(14, 34, 56, 0.85)) 52px 50% / 1.5px 10px no-repeat;
+  top: calc(50% - 5px);
+  width: 100%;
+  height: 10px;
+  color: rgba(14, 34, 56, 0.85);
+  box-shadow: -18px 0 currentColor, 18px 0 currentColor;
 }
+
+.scope-ticks,
+.scope-ticks::before,
+.scope-ticks::after {
+  position: absolute;
+  height: 1.5px;
+  background: rgba(14, 34, 56, 0.85);
+}
+
+.scope-ticks {
+  left: calc(50% - 7px);
+  top: calc(50% + 36px);
+  width: 14px;
+}
+
+.scope-ticks::before { content: ''; top: -18px; left: 2px; width: 10px; }
+.scope-ticks::after { content: ''; top: 18px; left: -2px; width: 18px; }
 
 .scope-dot {
   position: absolute;
@@ -586,7 +593,7 @@ input[type='text'] {
   height: 4px;
   border-radius: 50%;
   background: #ff6a28;
-  box-shadow: 0 0 6px rgba(255, 106, 40, 0.9);
+  box-shadow: 0 0 0 2px rgba(255, 106, 40, 0.3);
   transform: translate(-50%, -50%);
 }
 

@@ -219,7 +219,7 @@ export class RemotePlayerModel {
   private markerTex: THREE.CanvasTexture;
   private markerMat: THREE.SpriteMaterial;
   private readonly parts: { mesh: THREE.Mesh; geometry: RigidPart }[];
-  private readonly patch: THREE.Mesh;
+  private readonly patch: THREE.Mesh<THREE.PlaneGeometry, THREE.MeshBasicMaterial>;
   private readonly gun: THREE.Mesh;
   private readonly optics = new Map<WeaponId, THREE.Group>();
   private distant = false;
@@ -331,6 +331,11 @@ export class RemotePlayerModel {
   private trackGeo<T extends THREE.BufferGeometry>(g: T): T {
     this.ownGeos.push(g);
     return g;
+  }
+
+  preparePatch(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene): void {
+    renderer.initTexture(this.patch.material.map!);
+    renderer.compile(this.patch, camera, scene);
   }
 
   private setWeapon(id: WeaponId): void {
