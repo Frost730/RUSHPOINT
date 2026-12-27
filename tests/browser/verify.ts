@@ -4,6 +4,7 @@ import { chromium } from 'playwright-core';
 import { createRushpointServer } from '../../src/server/server.js';
 import { discoverLanInterfaces } from '../../src/server/networkUtils.js';
 import { LOBBY_IDLE_TIMEOUT_SEC } from '../../src/shared/constants.js';
+import { MAP_LIST } from '../../src/shared/maps/index.js';
 
 function findSystemChrome(): string | undefined {
   const candidates = [
@@ -75,14 +76,27 @@ async function main() {
       }
     });
 
+    const checkMapPreviews = async (attribute: 'data-map' | 'data-lobby-map') => {
+      await desktop.waitForFunction(({ attribute, ids }) => ids.every(id => {
+        const img = document.querySelector<HTMLImageElement>(`[${attribute}="${id}"] img[data-map-thumb="${id}"]`);
+        return img?.getAttribute('src') === `/map-previews/${id}.jpg` &&
+          img.complete && img.naturalWidth === 384 && img.naturalHeight === 216;
+      }), { attribute, ids: MAP_LIST.map(map => map.id) }, { timeout: 10000 });
+    };
+
     await desktop.goto(hostUrl, { waitUntil: 'networkidle' });
-    await sleep(800);
+    await desktop.waitForSelector('#boot-splash', { state: 'detached', timeout: 10000 });
+    await checkMapPreviews('data-map');
+    const blur = await desktop.locator('.panel').first().evaluate(el => getComputedStyle(el).backdropFilter);
+    if (blur !== 'none') throw new Error('The menu should not blur the live arena');
     await desktop.screenshot({ path: path.join(outDir, 'desktop-menu.png') });
     // Also inspect Monsoon Market & Relay Ridge previews in live 3D!
     await desktop.click('[data-map="monsoon-market"]');
+    await desktop.waitForSelector('[data-map="monsoon-market"].active');
     await sleep(500);
     await desktop.screenshot({ path: path.join(outDir, 'desktop-menu-monsoon.png') });
     await desktop.click('[data-map="relay-ridge"]');
+    await desktop.waitForSelector('[data-map="relay-ridge"].active');
     await sleep(500);
     await desktop.screenshot({ path: path.join(outDir, 'desktop-menu-relay.png') });
     await desktop.click('[data-map="net-yard"]');
@@ -96,7 +110,7 @@ async function main() {
     await desktop.fill('#input-nick', 'LaptopHost');
     await desktop.click('#btn-create-room');
     await desktop.waitForSelector('.lobby-code', { timeout: 10000 });
-    await sleep(400);
+    await checkMapPreviews('data-lobby-map');
 
     const roomCode = (await desktop.locator('.lobby-code').textContent())?.trim() ?? '';
     const inviteLink = await desktop.locator('#invite-link-input').inputValue();

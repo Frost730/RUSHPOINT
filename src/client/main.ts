@@ -23,6 +23,7 @@ import type {
 import { normalizeRoomCode, sanitizeNickname } from '../shared/validation.js';
 import { PRIMARY_WEAPONS, WEAPONS } from '../shared/weapons.js';
 import { GameEngine, type HudFrameData } from './engine.js';
+import { FRAME_LIMITS, parseFrameLimit } from './framePacing.js';
 import { preloadMapTextures } from './materials.js';
 import { NetworkClient } from './network.js';
 import { renderQrSvg } from './qr.js';
@@ -91,9 +92,6 @@ class RushpointApp {
   private pendingJoinCode = '';
   private selectedMenuMap: MapId = 'net-yard';
   private joinModeExpanded = false;
-  private mapThumbUrls = new Map<MapId, string>();
-  private previewsReady = false;
-  private previewScheduled = false;
   private toastMsg = '';
   private toastKind: 'info' | 'error' | 'ok' = 'info';
   private toastTimer = 0;
@@ -187,9 +185,18 @@ class RushpointApp {
     });
 
     this.buildStaticShell();
+    void this.initializeGame();
+  }
 
+  private async initializeGame(): Promise<void> {
+    const saved = this.pendingJoinCode ? null : loadSession();
+    this.restoringSession = !!saved;
+    const serverInfo = this.loadServerInfo();
+    preloadMapTextures();
     try {
+      // A reload during a match should reconnect without waiting for menu warmup.
       this.engine = new GameEngine({
+        preparedRenderer: saved ? undefined : await GameEngine.prepareRenderer(this.canvas),
         canvas: this.canvas,
         network: this.network,
         getSettings: () => this.settings,
@@ -209,6 +216,7 @@ class RushpointApp {
           // Handled smoothly inside HUD frame update
         },
       });
+      await this.engine.ready;
     } catch (err) {
       this.dismissBootSplash(true);
       this.renderWebGlError(String(err));
@@ -217,21 +225,6 @@ class RushpointApp {
 
     // Safety fallback so the animated boot splash never lingers if initialization stalls
     window.setTimeout(() => this.dismissBootSplash(false), 3800);
-
-    // Allow untextured previews after 600 ms if texture loading is slow.
-    const enablePreviews = () => {
-      this.previewsReady = true;
-      this.scheduleMapPreview();
-    };
-    const thumbFallback = window.setTimeout(enablePreviews, 600);
-    preloadMapTextures(() => {
-      window.clearTimeout(thumbFallback);
-      if (this.mapThumbUrls.size) {
-        this.engine?.clearMapThumbCache();
-        this.mapThumbUrls.clear();
-      }
-      enablePreviews();
-    });
 
     this.engine.input.attachTouchOverlay({
       root: this.touchLayer,
@@ -257,7 +250,6 @@ class RushpointApp {
       this.syncControlState();
     });
 
-    void this.initServerInfoAndSession();
     // Reliably unlock/resume Web Audio on every gesture type across Chrome, Android, and iOS Safari
     const unlockAudio = () => this.engine?.audio.unlock();
     window.addEventListener('pointerup', unlockAudio, { passive: true });
@@ -277,7 +269,22 @@ class RushpointApp {
         this.renderSettings();
       }
     });
+    if (!this.serverInfoLoaded) this.renderScreen();
+    await serverInfo;
+    this.restoringSession = saved?.mode === this.serverInfo.mode;
     this.renderScreen();
+    this.dismissBootSplash(false);
+
+    if (saved && this.restoringSession) {
+      try {
+        await this.network.connect();
+        this.network.setReconnectAuth(saved.roomCode, saved.token);
+        this.network.send({ v: PROTOCOL_VERSION, t: 'reconnect', code: saved.roomCode, token: saved.token });
+      } catch {
+        clearSession();
+        this.restoringSession = false;
+      }
+    }
   }
 
   private renderWebGlError(err: string): void {
@@ -399,28 +406,7 @@ class RushpointApp {
     };
   }
 
-  // Generating a preview builds a 3D world and reads pixels back from the GPU.
-  // Prioritize reconnects and only do this work while the map picker is visible.
-  private scheduleMapPreview(): void {
-    if (!this.previewsReady || this.previewScheduled || this.restoringSession) return;
-    if (this.screen !== 'menu' && this.screen !== 'lobby') return;
-    if (this.mapThumbUrls.size >= MAP_LIST.length) return;
-    this.previewScheduled = true;
-    requestAnimationFrame(() => {
-      this.previewScheduled = false;
-      if (!this.engine || this.restoringSession || (this.screen !== 'menu' && this.screen !== 'lobby')) return;
-      const map = MAP_LIST[this.mapThumbUrls.size];
-      const url = this.engine.renderMapPreview(map.id);
-      this.mapThumbUrls.set(map.id, url);
-      const img = this.overlayContainer.querySelector<HTMLImageElement>(`[data-map-thumb="${map.id}"]`);
-      if (img) img.src = url;
-      this.scheduleMapPreview();
-    });
-  }
-
-  private async initServerInfoAndSession(): Promise<void> {
-    const saved = this.pendingJoinCode ? null : loadSession();
-    this.restoringSession = !!saved;
+  private async loadServerInfo(): Promise<void> {
     try {
       const resp = await fetch('/api/server-info', { cache: 'no-store' });
       if (resp.ok) {
@@ -429,22 +415,6 @@ class RushpointApp {
       }
     } catch {
       // Fallback stays on online/origin detection
-    }
-    this.restoringSession = saved?.mode === this.serverInfo.mode;
-    this.renderModeBadge();
-    this.renderScreen();
-    this.dismissBootSplash(false);
-
-    if (saved && this.restoringSession) {
-      try {
-        await this.network.connect();
-        this.network.setReconnectAuth(saved.roomCode, saved.token);
-        this.network.send({ v: PROTOCOL_VERSION, t: 'reconnect', code: saved.roomCode, token: saved.token });
-      } catch {
-        clearSession();
-        this.restoringSession = false;
-        this.scheduleMapPreview();
-      }
     }
   }
 
@@ -594,10 +564,7 @@ class RushpointApp {
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.t) {
       case 'error': {
-        if (this.restoringSession) {
-          this.restoringSession = false;
-          this.scheduleMapPreview();
-        }
+        this.restoringSession = false;
         if (msg.code === 'ROOM_IDLE_WARNING') {
           this.showToast(msg.message, 'info', 10000);
           return;
@@ -823,7 +790,6 @@ class RushpointApp {
   }
 
   private renderScreen(): void {
-    this.scheduleMapPreview();
     this.network.setPingIntervalMs(this.screen === 'playing' ? ACTIVE_PING_INTERVAL_MS : PING_INTERVAL_MS);
     this.engine?.audio.setMenuMusicActive(this.screen === 'menu' || this.screen === 'lobby' || this.screen === 'result');
     this.renderModeBadge();
@@ -863,16 +829,15 @@ class RushpointApp {
     this.bootSplashDismissed = true;
     window.setTimeout(() => {
       el.classList.add('is-leaving');
-      window.setTimeout(() => el.remove(), 480);
+      window.setTimeout(() => el.remove(), 260);
     }, wait);
   }
 
   private renderMenu(): void {
     const mapCards = MAP_LIST.map((m) => {
-      const thumb = this.mapThumbUrls.get(m.id);
       return `
         <button class="map-card ${this.selectedMenuMap === m.id ? 'active' : ''}" data-map="${m.id}" type="button">
-          ${thumb ? `<img data-map-thumb="${m.id}" src="${thumb}" alt="${escapeHtml(m.name)}" />` : `<img data-map-thumb="${m.id}" alt="${escapeHtml(m.name)}" style="background:#16324f;" />`}
+          <img data-map-thumb="${m.id}" src="/map-previews/${m.id}.jpg" decoding="async" alt="${escapeHtml(m.name)}" />
           <div class="map-card-meta">
             <div class="map-card-name">${m.dockNumber} · ${escapeHtml(m.name)}</div>
             <div class="map-card-sub">${escapeHtml(m.subtitle)}</div>
@@ -1216,10 +1181,9 @@ class RushpointApp {
               <span class="field-label">Map ${isOwner ? '' : '(Host chooses)'}</span>
               <div class="menu-preview-list" style="margin-top:4px;display:grid;">
                 ${MAP_LIST.map((m) => {
-                  const thumb = this.mapThumbUrls.get(m.id);
                   return `
                     <button class="map-card ${room.mapId === m.id ? 'active' : ''}" data-lobby-map="${m.id}" ${isOwner && room.phase === 'lobby' ? '' : 'disabled'} type="button">
-                      ${thumb ? `<img data-map-thumb="${m.id}" src="${thumb}" alt="${escapeHtml(m.name)}" />` : `<img data-map-thumb="${m.id}" alt="${escapeHtml(m.name)}" style="background:#16324f;" />`}
+                      <img data-map-thumb="${m.id}" src="/map-previews/${m.id}.jpg" decoding="async" alt="${escapeHtml(m.name)}" />
                       <div class="map-card-meta"><div class="map-card-name" style="font-size:13px;">${escapeHtml(m.name)}</div></div>
                     </button>
                   `;
@@ -1666,8 +1630,20 @@ class RushpointApp {
             </select>
           </div>
           <div class="setting-row">
-            <label class="field-label">Render Scale: <span id="lbl-rs">${Math.round(s.renderScale * 100)}%</span></label>
+            <label class="field-label" for="set-rs">Base Render Scale: <span id="lbl-rs">${Math.round(s.renderScale * 100)}%</span></label>
             <input id="set-rs" type="range" min="0.5" max="1" step="0.05" value="${s.renderScale}" />
+          </div>
+          <div class="setting-row setting-wide">
+            <label class="field-label" for="set-fps">Match Frame Limit</label>
+            <select id="set-fps" class="select-input" style="min-height:36px;">
+              ${FRAME_LIMITS.map(limit =>
+                `<option value="${limit}" ${s.frameLimit === limit ? 'selected' : ''}>${limit ? limit + ' FPS' : 'Auto (display rate)'}</option>`
+              ).join('')}
+            </select>
+          </div>
+          <div class="setting-row setting-wide">
+            <label class="setting-check"><input id="set-adaptive" type="checkbox" ${s.adaptiveResolution ? 'checked' : ''} /> Adaptive Resolution</label>
+            <span class="setting-hint">Adjusts 3D resolution to keep FPS steady and the HUD sharp.</span>
           </div>
 
           <div class="settings-section-title">Controls &amp; Sensitivity</div>
@@ -1701,7 +1677,7 @@ class RushpointApp {
             <label class="field-label">Button Opacity: <span id="lbl-op">${Math.round(s.touchOpacity * 100)}%</span></label>
             <input id="set-op" type="range" min="0.35" max="1" step="0.05" value="${s.touchOpacity}" />
           </div>
-          <div class="setting-row setting-aim-mode">
+          <div class="setting-row setting-wide">
             <label class="field-label">Aim Button Mode</label>
             <select id="set-aim-mode" class="select-input" style="min-height:36px;">
               <option value="tap" ${s.touchAimMode === 'tap' ? 'selected' : ''}>Tap (Toggle On / Off)</option>
@@ -1811,6 +1787,14 @@ class RushpointApp {
     });
     document.getElementById('set-quality')!.addEventListener('change', (e) => {
       this.settings.quality = (e.target as HTMLSelectElement).value as QualityPreset;
+      applyGraphics();
+    });
+    document.getElementById('set-fps')!.addEventListener('change', (e) => {
+      this.settings.frameLimit = parseFrameLimit(Number((e.target as HTMLSelectElement).value));
+      applyGraphics();
+    });
+    document.getElementById('set-adaptive')!.addEventListener('change', (e) => {
+      this.settings.adaptiveResolution = (e.target as HTMLInputElement).checked;
       applyGraphics();
     });
     document.getElementById('set-aim-mode')!.addEventListener('change', (e) => {
@@ -2194,7 +2178,8 @@ class RushpointApp {
 
     refs.perf.classList.toggle('hidden', !this.settings.showPerf);
     if (this.settings.showPerf) {
-      const perfStr = `${d.fps} FPS · ${d.ping} ms`;
+      const size = this.settings.adaptiveResolution ? ` · ${this.canvas.width}×${this.canvas.height}` : '';
+      const perfStr = `${d.fps || '…'} FPS · ${d.ping} ms${size}`;
       if (c.perf !== perfStr) { c.perf = perfStr; refs.perf.textContent = perfStr; }
     }
     if (this.showScoreboard) {

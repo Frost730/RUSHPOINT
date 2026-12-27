@@ -1,4 +1,5 @@
 import type { PrimaryWeaponId, ServerMode } from '../shared/types.js';
+import { parseFrameLimit, type FrameLimit } from './framePacing.js';
 
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type InputModePref = 'auto' | 'desktop' | 'touch';
@@ -60,6 +61,8 @@ export interface UserSettings {
   reducedMotion: boolean;
   quality: QualityPreset;
   renderScale: number; // 0.5..1.0
+  adaptiveResolution: boolean;
+  frameLimit: FrameLimit;
   leftFireButton: boolean;
   rightFireButton: boolean;
   buttonScale: number; // 0.8..1.35
@@ -128,6 +131,8 @@ export function defaultSettings(): UserSettings {
     reducedMotion: false,
     quality: touch ? 'low' : 'medium',
     renderScale: touch ? 0.85 : 1.0,
+    adaptiveResolution: false,
+    frameLimit: 0,
     leftFireButton: false,
     rightFireButton: true,
     buttonScale: 1.0,
@@ -163,6 +168,8 @@ export function loadSettings(): UserSettings {
       reducedMotion: Boolean(p.reducedMotion),
       quality: p.quality === 'low' || p.quality === 'medium' || p.quality === 'high' ? p.quality : defs.quality,
       renderScale: typeof p.renderScale === 'number' ? Math.max(0.5, Math.min(1.0, p.renderScale)) : defs.renderScale,
+      adaptiveResolution: p.adaptiveResolution === true,
+      frameLimit: parseFrameLimit(p.frameLimit),
       leftFireButton: Boolean(p.leftFireButton),
       rightFireButton: p.rightFireButton === undefined ? true : Boolean(p.rightFireButton),
       buttonScale: typeof p.buttonScale === 'number' ? Math.max(0.8, Math.min(1.35, p.buttonScale)) : defs.buttonScale,

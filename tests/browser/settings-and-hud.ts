@@ -46,6 +46,9 @@ async function main() {
     await desk.click('#btn-open-settings');
     await desk.waitForSelector('.settings-panel');
     await sleep(250);
+    assert.ok(await desk.locator('.settings-panel').evaluate(panel =>
+      panel.scrollWidth <= panel.clientWidth && panel.scrollHeight <= panel.clientHeight
+    ), 'Desktop settings should fit at 1280×720');
     await desk.screenshot({ path: path.join(outDir, 'settings-desktop.png') });
 
     const setRange = async (page: typeof desk, id: string, val: string) => {
@@ -77,6 +80,8 @@ async function main() {
     await desk.click('#btn-test-sound');
     await setRange(desk, 'set-fov', '94');
     await desk.selectOption('#set-quality', 'high');
+    await desk.selectOption('#set-fps', '90');
+    await desk.check('#set-adaptive');
     await desk.selectOption('#set-input', 'desktop');
     await setRange(desk, 'set-sens', '1.65');
     await setRange(desk, 'set-tl', '1.45');
@@ -95,6 +100,8 @@ async function main() {
     assert.equal(stored.fov, 94);
     assert.equal(stored.quality, 'high');
     assert.equal(stored.renderScale, 0.5);
+    assert.equal(stored.frameLimit, 90);
+    assert.equal(stored.adaptiveResolution, true);
     assert.equal(stored.inputMode, 'desktop');
     assert.equal(stored.sensitivity, 1.65);
     assert.equal(stored.touchLookSens, 1.45);
@@ -113,6 +120,8 @@ async function main() {
     await sleep(150);
     const resetStored = await desk.evaluate(() => JSON.parse(localStorage.getItem('rushpoint_settings_v1') || '{}'));
     assert.equal(resetStored.fov, 82);
+    assert.equal(resetStored.frameLimit, 0);
+    assert.equal(resetStored.adaptiveResolution, false);
     assert.equal(resetStored.leftFireButton, false);
     assert.equal(resetStored.showPerf, false);
     assert.equal(resetStored.touchOpacity, 0.9);
@@ -126,7 +135,12 @@ async function main() {
     await phone.goto(hostUrl, { waitUntil: 'networkidle' });
     await phone.click('#btn-open-settings');
     await phone.waitForSelector('.settings-panel');
+    assert.ok(await phone.locator('.settings-panel').evaluate(panel =>
+      panel.scrollWidth <= panel.clientWidth
+    ), 'Landscape settings should fit without horizontal scrolling');
     await phone.check('#set-left-fire');
+    await phone.selectOption('#set-fps', '30');
+    await phone.check('#set-adaptive');
     await phone.check('#set-reduced');
     await phone.check('#set-perf');
     await setRange(phone, 'set-op', '0.8');
@@ -219,6 +233,9 @@ async function main() {
     assert.ok(liveCheck.fireRW > 110, `Expected scaled fireRight width > 110, got ${liveCheck.fireRW}`);
     assert.equal(liveCheck.leftFireVisible, true, 'Expected Left Fire button visible');
     assert.equal(liveCheck.perfVisible, true, 'Expected FPS/Ping overlay visible');
+    const perf = await phone.locator('#hud-perf').innerText();
+    assert.match(perf, /\d+ FPS .*\d+×\d+/, 'Adaptive mode should report the drawing buffer dimensions');
+    assert.ok(parseInt(perf, 10) <= 31, 'The counter should count rendered frames at the selected limit');
     assert.ok(Math.abs(Number(liveCheck.opacity) - 0.8) < 0.05, `Expected opacity ~0.8, got ${liveCheck.opacity}`);
 
     await phone.screenshot({ path: path.join(outDir, 'phone-custom-hud-match.png') });

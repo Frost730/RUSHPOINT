@@ -126,12 +126,21 @@ Hold fire for continuous shots with the carbine or SMG. Press once per shot with
 
 ---
 
+## Browser performance
+
+**Match Frame Limit** defaults to the display rate. Choose 30, 45, 60, 90, or 120 FPS to limit 3D rendering during matches. Input, prediction, audio, and the HUD continue updating between draws. The menu and lobby render at up to 30 FPS.
+
+**Adaptive Resolution** is off by default. Turn it on to let the game adjust 3D resolution around your base render scale as performance changes. The HUD keeps its original resolution. Enable the FPS and ping overlay to see the current drawing buffer dimensions alongside the measured frame rate.
+
+The menu and lobby use the six images in `public/map-previews/`. Run `npm run build:previews` after changing a map, texture, or preview camera. The regular production build includes these images and needs no browser installation.
+
 ## Available Scripts
 
 | Script | Description |
 | --- | --- |
 | `npm run dev` | Compiles server in LAN mode and runs Vite dev server with WS/API proxy |
 | `npm run build` | Builds production client (`dist/client`) and server (`dist/server`) |
+| `npm run build:previews` | Regenerates map thumbnails locally with Chrome |
 | `npm start` | Starts compiled server in Online mode (`0.0.0.0`, `PORT \|\| 3000`) |
 | `npm run lan` | Starts compiled server in offline LAN mode with IPv4 discovery |
 | `npm run typecheck` | Runs strict TypeScript checks across client, server, and tests |
@@ -139,6 +148,7 @@ Hold fire for continuous shots with the carbine or SMG. Press once per shot with
 | `npm run test:multiplayer` | Runs real production WS protocol suite across all 24 TDM combos, friendly fire, spawn protection, FFA (2–8), FFA random weapons, and edge cases |
 | `npm run test:browser` | Runs Playwright verification across desktop & phone touch viewports (external internet blocked) |
 | `npm run profile:4v4` | Runs 10-minute 8-player 4v4 soak profile + 60 s latency/jitter pass |
+| `npm run profile:players` | Measures draw calls and triangles for seven remote players and a first-person weapon in Chrome |
 
 ---
 

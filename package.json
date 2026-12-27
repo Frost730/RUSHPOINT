@@ -12,6 +12,7 @@
     "build": "npm run build:client && npm run build:server",
     "build:client": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
+    "build:previews": "node scripts/build-map-previews.mjs",
     "start": "node dist/server/server/index.js",
     "lan": "node dist/server/server/index.js --lan",
     "typecheck": "tsc -p tsconfig.client.json --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.tests.json --noEmit",
@@ -19,7 +20,8 @@
     "test": "npm run build:tests && node --test dist/tests/tests/unit/*.test.js",
     "test:multiplayer": "npm run build:tests && node --test dist/tests/tests/multiplayer/*.test.js",
     "test:browser": "npm run build:tests && node dist/tests/tests/browser/verify.js",
-    "profile:4v4": "npm run build:tests && node dist/tests/tests/profile/soak-4v4.js"
+    "profile:4v4": "npm run build:tests && node dist/tests/tests/profile/soak-4v4.js",
+    "profile:players": "npm run build:tests && node dist/tests/tests/profile/player-rendering.js"
   },
   "dependencies": {
     "express": "^5.1.0",

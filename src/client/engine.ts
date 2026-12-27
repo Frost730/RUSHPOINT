@@ -52,6 +52,8 @@ import { SoundEngine, materialToSurface } from './audio.js';
 import { InputController } from './controls.js';
 import type { NetworkClient } from './network.js';
 import { RemotePlayerModel } from './playerModel.js';
+import { PlayerAssets } from './modelAssets.js';
+import { FramePacing } from './framePacing.js';
 import type { QualityPreset, UserSettings } from './settings.js';
 import { Viewmodel } from './viewmodel.js';
 import { buildWorld, type BuiltWorld } from './world.js';
@@ -156,7 +158,31 @@ export interface HudFrameData {
   selfKills: number;
 }
 
+// Run the next chunk of startup work after a paint opportunity, not inside
+// the animation callback that precedes that paint.
+function afterPaint(): Promise<void> {
+  // Background tabs may suspend animation frames partway through startup.
+  if (document.hidden) return Promise.resolve();
+  return new Promise(resolve => {
+    const frame = requestAnimationFrame(() => {
+      window.clearTimeout(fallback);
+      window.setTimeout(resolve, 0);
+    });
+    const fallback = window.setTimeout(() => {
+      cancelAnimationFrame(frame);
+      resolve();
+    }, 150);
+  });
+}
+
+function createContext(canvas: HTMLCanvasElement): WebGL2RenderingContext {
+  const gl = canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
+  if (!gl) throw new Error('WEBGL2_UNSUPPORTED');
+  return gl;
+}
+
 export class GameEngine {
+  readonly ready: Promise<void>;
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(82, 16 / 9, 0.08, 360);
@@ -173,6 +199,7 @@ export class GameEngine {
   private currentTeamSize: TeamSize = 1;
   private gameMode: GameMode = 'tdm';
   private compiledMap: CompiledMap;
+  private readonly playerAssets = new PlayerAssets();
   private viewmodel: Viewmodel;
 
   private selfId = 0;
@@ -258,9 +285,7 @@ export class GameEngine {
 
   private rafId = 0;
   private lastFrameMs = 0;
-  private fpsFrames = 0;
-  private fpsTimer = 0;
-  private currentFps = 60;
+  private readonly pacing = new FramePacing();
   private disposed = false;
   private contextLost = false;
   private canvasEl: HTMLCanvasElement;
@@ -275,9 +300,19 @@ export class GameEngine {
   private readonly tmpDir = new THREE.Vector3();
   private readonly vecPool: THREE.Vector3[] = [];
 
-  private mapThumbCache = new Map<MapId, string>();
+  static async prepareRenderer(canvas: HTMLCanvasElement): Promise<THREE.WebGLRenderer> {
+    // Context creation, WebGL capability queries and model construction can
+    // each block the main thread. Let the splash paint between them.
+    await afterPaint();
+    const context = createContext(canvas);
+    await afterPaint();
+    const renderer = new THREE.WebGLRenderer({ canvas, context, antialias: true });
+    await afterPaint();
+    return renderer;
+  }
 
   constructor(opts: {
+    preparedRenderer?: THREE.WebGLRenderer;
     canvas: HTMLCanvasElement;
     network: NetworkClient;
     getSettings: () => UserSettings;
@@ -291,16 +326,12 @@ export class GameEngine {
     this.onHudFrame = opts.onHudFrame;
     this.canvasEl = opts.canvas;
 
-    // Require WebGL2 strictly and throw a descriptive error if unsupported
-    const gl = opts.canvas.getContext('webgl2', { antialias: true, powerPreference: 'high-performance' });
-    if (!gl) {
-      throw new Error('WEBGL2_UNSUPPORTED');
-    }
-
     opts.canvas.addEventListener('webglcontextlost', this.handleContextLost);
     opts.canvas.addEventListener('webglcontextrestored', this.handleContextRestored);
 
-    this.renderer = new THREE.WebGLRenderer({ canvas: opts.canvas, context: gl, antialias: true });
+    this.renderer = opts.preparedRenderer ?? new THREE.WebGLRenderer({
+      canvas: opts.canvas, context: createContext(opts.canvas), antialias: true,
+    });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
@@ -330,7 +361,7 @@ export class GameEngine {
     this.quality = settings.quality;
     this.audio.setVolume(settings.volume);
 
-    this.viewmodel = new Viewmodel(settings.quality !== 'low');
+    this.viewmodel = new Viewmodel(settings.quality !== 'low', this.playerAssets.weapons.mats);
     this.viewmodel.root.visible = false;
     this.camera.add(this.viewmodel.root);
 
@@ -375,7 +406,6 @@ export class GameEngine {
     );
 
     this.compiledMap = getCompiledMap(MAPS['net-yard'], 1);
-    this.loadMap('net-yard', 1);
 
     this.input = new InputController({
       canvas: opts.canvas,
@@ -389,10 +419,47 @@ export class GameEngine {
     this.applyGraphicsSettings();
     this.applyAudioSettings();
     window.addEventListener('resize', this.handleResize);
-    this.handleResize();
 
+    this.ready = this.start(!!opts.preparedRenderer);
+  }
+
+  private async start(staged: boolean): Promise<void> {
+    if (staged) await afterPaint();
+    if (this.disposed) return;
+    this.loadMap('net-yard', 1);
+    if (staged && this.currentWorld) {
+      await afterPaint();
+      if (this.disposed) return;
+      await this.preparePreview(this.currentWorld.group);
+      await afterPaint();
+      if (this.disposed) return;
+    }
     this.lastFrameMs = performance.now();
     this.loop(this.lastFrameMs);
+    if (staged) await afterPaint();
+  }
+
+  private async preparePreview(world: THREE.Group): Promise<void> {
+    // Start shader compilation while uploading the initial map's textures.
+    // Only prepare textures used by this quality preset and this arena.
+    this.renderer.compile(world, this.camera, this.scene);
+    await afterPaint();
+    const textures = new Set<THREE.Texture>();
+    world.traverse(node => {
+      if (!(node instanceof THREE.Mesh)) return;
+      const material = node.material;
+      if (material.map) textures.add(material.map);
+      if (material.bumpMap) textures.add(material.bumpMap);
+    });
+    let sliceStart = performance.now();
+    for (const texture of textures) {
+      if (this.disposed || this.contextLost) return;
+      this.renderer.initTexture(texture);
+      if (performance.now() - sliceStart >= 6) {
+        await afterPaint();
+        sliceStart = performance.now();
+      }
+    }
   }
 
   private handleContextLost = (e: Event): void => {
@@ -402,6 +469,7 @@ export class GameEngine {
 
   private handleContextRestored = (): void => {
     this.contextLost = false;
+    this.pacing.reset();
     this.renderer.shadowMap.needsUpdate = true;
     this.sunLight.shadow.needsUpdate = true;
     this.handleResize();
@@ -412,9 +480,13 @@ export class GameEngine {
     const w = Math.max(1, window.innerWidth);
     const h = Math.max(1, window.innerHeight);
     const dprCap = s.quality === 'high' ? 2.0 : s.quality === 'medium' ? 1.5 : 1.0;
-    const pixelRatio = Math.min(window.devicePixelRatio || 1, dprCap) * s.renderScale;
-    this.renderer.setPixelRatio(pixelRatio);
-    this.renderer.setSize(w, h, false);
+    const native = window.devicePixelRatio || 1;
+    const base = Math.min(native, dprCap) * s.renderScale;
+    const pixelRatio = this.pacing.pixelRatio(base, native);
+    if (this.canvasEl.width !== Math.floor(w * pixelRatio) || this.canvasEl.height !== Math.floor(h * pixelRatio)
+        || this.renderer.getPixelRatio() !== pixelRatio) {
+      this.renderer.setDrawingBufferSize(w, h, pixelRatio);
+    }
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   };
@@ -426,6 +498,7 @@ export class GameEngine {
   }
 
   applyGraphicsSettings(): void {
+    this.pacing.reset();
     const s = this.getSettings();
     const shadowsChanged = (this.quality !== 'low') !== (s.quality !== 'low');
     this.quality = s.quality;
@@ -443,11 +516,17 @@ export class GameEngine {
     this.audio.setVolume(s.volume);
     this.handleResize();
     if (shadowsChanged) {
-      this.loadMap(this.currentMapId, this.currentTeamSize);
+      this.loadMap(this.currentMapId, this.currentTeamSize, true);
     }
   }
 
-  loadMap(mapId: MapId, teamSize: TeamSize): void {
+  loadMap(mapId: MapId, teamSize: TeamSize, rebuild = false): void {
+    // The lobby normally has the correct arena already. Match start and rematches
+    // must still clear effects without disposing the world and uploading it again.
+    if (!rebuild && this.currentWorld && mapId === this.currentMapId && teamSize === this.currentTeamSize) {
+      this.clearTransientFX();
+      return;
+    }
     if (this.currentWorld) {
       this.scene.remove(this.currentWorld.group);
       this.currentWorld.dispose();
@@ -504,105 +583,6 @@ export class GameEngine {
     this.decals = [];
   }
 
-  clearMapThumbCache(): void {
-    this.mapThumbCache.clear();
-  }
-
-  // Generate actual menu/lobby thumbnail preview images from the real 3D maps!
-  renderMapPreview(mapId: MapId): string {
-    const cached = this.mapThumbCache.get(mapId);
-    if (cached) return cached;
-
-    const prevWorld = this.currentWorld;
-    const prevFog = this.scene.fog;
-    const prevPos = this.camera.position.clone();
-    const prevRot = this.camera.rotation.clone();
-    const prevFov = this.camera.fov;
-    const prevVm = this.viewmodel.root.visible;
-
-    const prevActorsVis = new Map<number, boolean>();
-    for (const [id, a] of this.actors) {
-      prevActorsVis.set(id, a.model.group.visible);
-      a.model.group.visible = false;
-    }
-
-    const def = MAPS[mapId];
-    const tmpWorld = buildWorld(def, 4, false);
-    const prevHemiSky = this.hemiLight.color.clone();
-    const prevHemiGnd = this.hemiLight.groundColor.clone();
-    const prevHemiInt = this.hemiLight.intensity;
-    const prevSunCol = this.sunLight.color.clone();
-    const prevSunInt = this.sunLight.intensity;
-    const prevSunPos = this.sunLight.position.clone();
-    this.hemiLight.color.set(def.sky.hemiSky);
-    this.hemiLight.groundColor.set(def.sky.hemiGround);
-    this.hemiLight.intensity = def.sky.hemiIntensity + 0.15;
-    this.sunLight.color.set(def.sky.sunColor);
-    this.sunLight.intensity = def.sky.sunIntensity + 0.15;
-    this.sunLight.position.set(...def.sky.sunPos);
-    if (prevWorld) this.scene.remove(prevWorld.group);
-    this.scene.add(tmpWorld.group);
-    this.scene.fog = new THREE.Fog(def.sky.fogColor, def.sky.fogNear, def.sky.fogFar);
-    this.viewmodel.root.visible = false;
-
-    const tmpTarget = new THREE.WebGLRenderTarget(384, 216);
-    const prevTarget = this.renderer.getRenderTarget();
-    const oldAspect = this.camera.aspect;
-
-    this.camera.aspect = 384 / 216;
-    this.camera.fov = 55;
-    this.camera.updateProjectionMatrix();
-    this.camera.position.set(...def.previewCamera.pos);
-    this.camera.lookAt(...def.previewCamera.target);
-
-    this.renderer.setRenderTarget(tmpTarget);
-    this.renderer.render(this.scene, this.camera);
-
-    const pixels = new Uint8Array(384 * 216 * 4);
-    this.renderer.readRenderTargetPixels(tmpTarget, 0, 0, 384, 216, pixels);
-
-    // Flip Y into 2D canvas to produce data URL
-    const c = document.createElement('canvas');
-    c.width = 384;
-    c.height = 216;
-    const ctx = c.getContext('2d')!;
-    const imgData = ctx.createImageData(384, 216);
-    for (let y = 0; y < 216; y++) {
-      const srcRow = (215 - y) * 384 * 4;
-      const dstRow = y * 384 * 4;
-      imgData.data.set(pixels.subarray(srcRow, srcRow + 384 * 4), dstRow);
-    }
-    ctx.putImageData(imgData, 0, 0);
-    const url = c.toDataURL('image/jpeg', 0.82);
-    this.mapThumbCache.set(mapId, url);
-
-    // Restore live scene state cleanly
-    this.renderer.setRenderTarget(prevTarget);
-    tmpTarget.dispose();
-    this.scene.remove(tmpWorld.group);
-    tmpWorld.dispose();
-    if (prevWorld) this.scene.add(prevWorld.group);
-    this.scene.fog = prevFog;
-    this.hemiLight.color.copy(prevHemiSky);
-    this.hemiLight.groundColor.copy(prevHemiGnd);
-    this.hemiLight.intensity = prevHemiInt;
-    this.sunLight.color.copy(prevSunCol);
-    this.sunLight.intensity = prevSunInt;
-    this.sunLight.position.copy(prevSunPos);
-    this.camera.aspect = oldAspect;
-    this.camera.fov = prevFov;
-    this.camera.updateProjectionMatrix();
-    this.camera.position.copy(prevPos);
-    this.camera.rotation.copy(prevRot);
-    this.viewmodel.root.visible = prevVm;
-    for (const [id, vis] of prevActorsVis) {
-      const a = this.actors.get(id);
-      if (a) a.model.group.visible = vis;
-    }
-
-    return url;
-  }
-
   syncRoomState(room: RoomStatePayload, selfId: number): void {
     this.selfId = selfId;
     this.gameMode = room.mode;
@@ -634,7 +614,7 @@ export class GameEngine {
           }
         }
         if (!this.actors.has(p.id)) {
-          const model = new RemotePlayerModel(p.team, p.name, wantHex, wantSuitHex, isFfa);
+          const model = new RemotePlayerModel(this.playerAssets, p.team, p.name, wantHex, wantSuitHex, isFfa, p.primary);
           model.group.visible = false;
           this.scene.add(model.group);
           this.actors.set(p.id, {
@@ -678,6 +658,10 @@ export class GameEngine {
   }
 
   setInMatchMode(inMatch: boolean): void {
+    if (inMatch !== this.inMatchMode) {
+      this.pacing.reset();
+      this.handleResize();
+    }
     this.inMatchMode = inMatch;
     this.viewmodel.root.visible = inMatch && this.selfAlive;
     if (!inMatch) {
@@ -997,7 +981,7 @@ export class GameEngine {
           const wantHex = getPlayerAccentColor(this.gameMode, team, info?.colorIndex ?? id);
           const wantSuitHex = getPlayerSuitColor(this.gameMode, team, info?.colorIndex ?? id);
           const isFfa = this.gameMode === 'ffa';
-          const model = new RemotePlayerModel(team, name, wantHex, wantSuitHex, isFfa);
+          const model = new RemotePlayerModel(this.playerAssets, team, name, wantHex, wantSuitHex, isFfa, weaponId);
           this.scene.add(model.group);
           actor = { id, name, team, colorHex: wantHex, model, samples: [], stepAccum: 0, lastX: x, lastZ: z, smoothSpeed: 0, wasReloading: false };
           this.actors.set(id, actor);
@@ -1123,9 +1107,8 @@ export class GameEngine {
   }
 
   private spawnShellCasing(weaponId: WeaponId): void {
-    const ejectPos = this.viewmodel.getEjectWorldPosition();
     const m = new THREE.Mesh(this.brassGeo, weaponId === 'shotgun' ? this.shellHullMat : this.brassMat);
-    m.position.copy(ejectPos);
+    this.viewmodel.getEjectWorldPosition(m.position);
     if (weaponId === 'shotgun') m.scale.set(1.6, 1.5, 1.6);
     else if (weaponId === 'sniper') m.scale.set(1.35, 1.35, 1.7);
     // Toss casing out right + slightly up relative to camera yaw
@@ -1165,7 +1148,7 @@ export class GameEngine {
         if (ev.ammo !== undefined && wepId === this.selfWeapon) this.selfAmmo = ev.ammo;
         this.selfProtected = false;
         this.viewmodel.triggerFire();
-        muzzleStart.copy(this.viewmodel.getMuzzleWorldPosition());
+        this.viewmodel.getMuzzleWorldPosition(muzzleStart);
         this.spawnShellCasing(wepId);
         this.audio.playShot(wepId, 0, 0);
         const w = WEAPONS[wepId];
@@ -1177,7 +1160,7 @@ export class GameEngine {
       } else {
         const actor = this.actors.get(ev.sid);
         if (actor && actor.model.group.visible) {
-          muzzleStart.copy(actor.model.getMuzzleWorldPosition());
+          actor.model.getMuzzleWorldPosition(muzzleStart);
         }
         const dx = ox - camPos.x;
         const dz = oz - camPos.z;
@@ -1260,18 +1243,18 @@ export class GameEngine {
     this.rafId = requestAnimationFrame(this.loop);
     if (this.contextLost) return;
 
+    const settings = this.getSettings();
+    const previousScale = this.pacing.scale;
+    const draw = this.pacing.shouldDraw(
+      nowMs, this.inMatchMode ? settings.frameLimit : 30,
+      this.inMatchMode && settings.adaptiveResolution
+    );
+    if (!draw && !this.inMatchMode) return;
+    if (this.pacing.scale !== previousScale) this.handleResize();
+
     const dt = Math.min(0.05, Math.max(0.001, (nowMs - this.lastFrameMs) / 1000));
     this.lastFrameMs = nowMs;
     this.worldTime += dt;
-
-    // FPS counter
-    this.fpsFrames++;
-    this.fpsTimer += dt;
-    if (this.fpsTimer >= 0.5) {
-      this.currentFps = Math.round(this.fpsFrames / this.fpsTimer);
-      this.fpsFrames = 0;
-      this.fpsTimer = 0;
-    }
 
     // Animate flags gently
     if (this.currentWorld) {
@@ -1321,8 +1304,6 @@ export class GameEngine {
         }
       }
     }
-
-    const settings = this.getSettings();
 
     if (!this.inMatchMode) {
       // Live animated coastal showcase orbit over the real map!
@@ -1567,6 +1548,10 @@ export class GameEngine {
     // Interpolate remote players on a server-tick timeline with adaptive jitter buffer & brief capped extrapolation
     const renderTime = nowMs - this.getAdaptiveRenderDelayMs();
     const camPos = this.camera.position;
+    // Equivalent distance at the default 82 degree FOV. A scoped target
+    // occupies more of the screen and should recover its close-up details.
+    const distanceScale = Math.tan(this.camera.fov * Math.PI / 360) / Math.tan(82 * Math.PI / 360);
+    const distanceScaleSq = distanceScale * distanceScale;
 
     for (const actor of this.actors.values()) {
       const samples = actor.samples;
@@ -1669,7 +1654,8 @@ export class GameEngine {
         firing,
         s1.weaponId,
         markerVisible,
-        shadowOffsetY
+        shadowOffsetY,
+        camPos.distanceToSquared(actor.model.group.position) * distanceScaleSq
       );
 
       // Spatialized nearby remote reload cue (weapon-specific mechanical foley within 14 m!)
@@ -1721,7 +1707,7 @@ export class GameEngine {
       }
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (draw) this.renderer.render(this.scene, this.camera);
 
     // Emit HUD frame snapshot
     this.onHudFrame({
@@ -1739,7 +1725,7 @@ export class GameEngine {
       spawnProtected: this.selfProtected,
       ads: isAds,
       adsBlend: this.viewmodel.getAdsBlend(),
-      fps: this.currentFps,
+      fps: this.pacing.fps,
       ping: this.network.rttMs,
       scores: this.scores,
       timeLeftSec: this.timeLeftSec,
@@ -1765,6 +1751,7 @@ export class GameEngine {
     }
     this.viewmodel.dispose();
     for (const a of this.actors.values()) a.model.dispose();
+    this.playerAssets.dispose();
     this.actors.clear();
     this.clearTransientFX();
     this.vecPool.length = 0;
