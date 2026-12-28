@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import { verifyCombatFeedback } from './combat-feedback.js';
 import { createRushpointServer } from '../../src/server/server.js';
 import { discoverLanInterfaces } from '../../src/server/networkUtils.js';
 import { LOBBY_IDLE_TIMEOUT_SEC } from '../../src/shared/constants.js';
@@ -86,6 +87,8 @@ async function main() {
     });
     if (!ready) throw new Error('Android startup failed to present the arena and six packaged previews without blur');
     await startup.close();
+
+    await verifyCombatFeedback(browser);
 
     // 1. Desktop Browser Context (1280x720) — fresh cache
     const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
