@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { chromium } from 'playwright-core';
+import { verifyCombatFeedback } from './combat-feedback.js';
 import { createRushpointServer } from '../../src/server/server.js';
 import { discoverLanInterfaces } from '../../src/server/networkUtils.js';
 import { LOBBY_IDLE_TIMEOUT_SEC } from '../../src/shared/constants.js';
@@ -59,6 +60,8 @@ async function main() {
   const phoneErrors: string[] = [];
 
   try {
+    await verifyCombatFeedback(browser);
+
     // 1. Desktop Browser Context (1280x720) — fresh cache
     const desktopCtx = await browser.newContext({ viewport: { width: 1280, height: 720 } });
     const desktop = await desktopCtx.newPage();

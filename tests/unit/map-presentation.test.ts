@@ -75,6 +75,21 @@ test('muzzle flashes fade, respect reduced motion and follow runtime quality swi
     view.update(0.016, { ...frame, ads: true });
     assert.ok(!view.flash.visible || view.flash.scale.x < radius / 2);
   }
+  // Death must hide the weapon and stop an active flash without changing
+  // the lights visible to the renderer. Respawning restores the meshes.
+  view.setWeapon('carbine');
+  view.triggerFire();
+  view.update(0.016, frame);
+  assert.ok(light.intensity > 0);
+  view.update(0.016, frame, false);
+  const visible: THREE.Object3D[] = [];
+  view.root.traverseVisible(obj => visible.push(obj));
+  assert.ok(visible.includes(light));
+  assert.ok(!visible.some(obj => obj instanceof THREE.Mesh));
+  assert.equal(light.intensity, 0);
+  assert.equal(view.flash.visible, false);
+  view.update(1, frame, true);
+  assert.ok(view.flash.parent!.visible);
   view.setPointLight(false);
   assert.equal(view.root.getObjectByProperty('isPointLight', true), undefined);
   view.dispose();

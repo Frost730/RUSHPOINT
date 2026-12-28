@@ -280,17 +280,17 @@ export class Viewmodel {
     return true;
   }
 
-  update(dt: number, frame: WeaponFrame): boolean {
+  update(dt: number, frame: WeaponFrame, alive = true): boolean {
     const m = this.motion;
     m.update(dt, frame);
     this.showWeapon(m.weapon);
     const eject = this.animateParts(frame);
     const pose = POSE[m.weapon];
     const pistol = m.weapon === 'pistol';
-    // Keep the light in the scene even when the scope hides the meshes.
-    this.gunVisuals.visible = !m.scoped;
+    // Keep the light count stable while scoped and during the death camera.
+    this.gunVisuals.visible = alive && !m.scoped;
     const life = 1 - smoothstep(m.shotAge, 0.012, m.weapon === 'sniper' ? 0.085 : 0.068);
-    this.flash.visible = !m.scoped && life > 0;
+    this.flash.visible = this.gunVisuals.visible && life > 0;
     if (this.flash.visible) {
       const strength = (1 - m.ads * 0.55) * (frame.reducedMotion ? 0.4 : 1);
       const radius = pose.flash * (0.55 + 0.45 * life) * strength;

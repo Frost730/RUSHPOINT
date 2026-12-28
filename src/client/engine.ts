@@ -662,7 +662,9 @@ export class GameEngine {
       this.handleResize();
     }
     this.inMatchMode = inMatch;
-    this.viewmodel.root.visible = inMatch && this.selfAlive;
+    // The root carries a light. Removing it on death invalidates the warmed
+    // match shaders just as the final tracers and impact effects are drawn.
+    this.viewmodel.root.visible = inMatch;
     if (!inMatch) {
       this.audio.stopReload();
       this.audio.stopShotAction();
@@ -857,7 +859,6 @@ export class GameEngine {
         if (swapped || (alive && !wasAlive)) this.viewmodel.setWeapon(weaponId, swapped);
 
         if (!alive) {
-          this.viewmodel.root.visible = false;
           // Death cancels gameplay inputs. A held scoreboard stays accessible through respawn.
           this.input.clearInputs(true);
         } else if (!wasAlive && alive) {
@@ -887,7 +888,6 @@ export class GameEngine {
           this.input.slot = weaponId === 'pistol' ? 1 : 0;
           this.input.setOrientation(yaw, pitch);
           this.pendingMoves = [];
-          this.viewmodel.root.visible = this.inMatchMode;
         } else {
           // Exact client-side prediction reconciliation (sync server vx, vy, vz & crouching!)
           const authState: MoveState = {
@@ -958,7 +958,6 @@ export class GameEngine {
           this.selfMove.grounded = authState.grounded;
           this.selfMove.crouching = authState.crouching;
           this.selfMove.sprinting = authState.sprinting;
-          if (this.inMatchMode && this.selfAlive) this.viewmodel.root.visible = true;
         }
         // Sync initial camera facing on countdown start
         if (msg.ph === 'countdown' && this.inputSeq < 3) {
@@ -1425,7 +1424,7 @@ export class GameEngine {
       empty: this.selfAmmo === 0,
       sprinting: this.selfMove.sprinting && !isFiringForFov,
       reducedMotion: settings.reducedMotion,
-    });
+    }, this.selfAlive);
     if (eject && this.selfAlive) this.spawnShellCasing(this.selfWeapon);
     this.sprintFov = THREE.MathUtils.damp(this.sprintFov, sprintFovKick, 16, dt);
     this.camera.fov = settings.fov * this.viewmodel.zoom + this.sprintFov * (1 - this.viewmodel.getAdsBlend());

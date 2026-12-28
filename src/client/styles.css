@@ -953,7 +953,9 @@ input[type='text'] {
 }
 .hud-hp { left: calc(18px + var(--safe-left)); --health: #53dca1; }
 .hud-hp[data-state="hurt"] { --health: #ffc65a; }
-.hud-hp[data-state="critical"] { --health: #ff7466; border-color: var(--health); }
+/* Keep the rounded border translucent in every state. Switching to opaque
+   on the first critical hit can stall the browser's graphics pipeline. */
+.hud-hp[data-state="critical"] { --health: #ff7466; border-color: #ff7466e6; }
 .hud-hp[data-state="critical"] b { color: var(--health); }
 .vital { display: flex; align-items: center; gap: 7px; }
 .vital i {
@@ -1084,8 +1086,8 @@ input[type='text'] {
   position: fixed;
   inset: 0;
   margin: auto;
-  width: clamp(30px, 6vmin, 38px);
-  height: clamp(30px, 6vmin, 38px);
+  width: calc(clamp(30px, 6vmin, 38px) * var(--pulse, 1));
+  height: calc(clamp(30px, 6vmin, 38px) * var(--pulse, 1));
   z-index: 8;
   color: var(--ivory);
   opacity: 0;
@@ -1135,8 +1137,8 @@ input[type='text'] {
   position: fixed;
   inset: 0;
   z-index: 4;
-  box-shadow: inset 0 0 14vmin 2vmin rgba(224, 60, 49, 0.8);
-  opacity: 0;
+  width: 100%;
+  height: 100%;
 }
 
 .damage-dir {
@@ -1146,15 +1148,6 @@ input[type='text'] {
   width: clamp(118px, 31vmin, 196px);
   height: clamp(118px, 31vmin, 196px);
   z-index: 6;
-  opacity: 0;
-}
-.damage-dir svg {
-  display: block;
-  margin: auto;
-  width: 55%;
-  fill: #ff5346;
-  stroke: #691c19;
-  stroke-width: 1.2;
 }
 
 /* Center Banner (Countdown / Respawn / Paused / Click to Resume) */
