@@ -53,6 +53,7 @@ export interface UserSettings {
   primary: PrimaryWeaponId;
   volume: number; // 0..1
   menuMusic: boolean;
+  mapAmbience: boolean;
   sensitivity: number; // 0.25..3.0 (desktop mouse)
   touchLookSens: number; // 0.25..3.0
   touchAimSens: number; // 0.2..3.0
@@ -123,6 +124,7 @@ export function defaultSettings(): UserSettings {
     primary: 'carbine',
     volume: 0.7,
     menuMusic: true,
+    mapAmbience: true,
     sensitivity: 1.0,
     touchLookSens: 1.0,
     touchAimSens: 0.65,
@@ -160,6 +162,7 @@ export function loadSettings(): UserSettings {
           : defs.primary,
       volume: typeof p.volume === 'number' ? Math.max(0, Math.min(1, p.volume)) : defs.volume,
       menuMusic: p.menuMusic === undefined ? defs.menuMusic : Boolean(p.menuMusic),
+      mapAmbience: p.mapAmbience === undefined ? defs.mapAmbience : Boolean(p.mapAmbience),
       sensitivity: typeof p.sensitivity === 'number' ? Math.max(0.25, Math.min(3.0, p.sensitivity)) : defs.sensitivity,
       touchLookSens: typeof p.touchLookSens === 'number' ? Math.max(0.25, Math.min(3.0, p.touchLookSens)) : defs.touchLookSens,
       touchAimSens: typeof p.touchAimSens === 'number' ? Math.max(0.2, Math.min(3.0, p.touchAimSens)) : defs.touchAimSens,

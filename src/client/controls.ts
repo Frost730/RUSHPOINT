@@ -45,6 +45,7 @@ export class InputController {
   private onMenuToggle: () => void;
   private onPointerLockChange: (locked: boolean) => void;
   private onFirstGesture: () => void;
+  private onFirePress: () => void;
 
   private active = false;
   private touchModeActive = false;
@@ -89,7 +90,8 @@ export class InputController {
 
   private touchAds = false;
   private touchCrouch = false;
-  private touchScoreHeld = false;
+  private scorePointerId: number | null = null;
+  private scoreKeyHeld = false;
 
   // Edge counters (monotonic — guarantees exact single-shot handling!)
   jEdge = 0;
@@ -107,6 +109,7 @@ export class InputController {
     onMenuToggle: () => void;
     onPointerLockChange: (locked: boolean) => void;
     onFirstGesture: () => void;
+    onFirePress: () => void;
   }) {
     this.canvas = opts.canvas;
     this.getSettings = opts.getSettings;
@@ -114,9 +117,15 @@ export class InputController {
     this.onMenuToggle = opts.onMenuToggle;
     this.onPointerLockChange = opts.onPointerLockChange;
     this.onFirstGesture = opts.onFirstGesture;
+    this.onFirePress = opts.onFirePress;
 
     this.bindDesktopEvents();
     this.bindGlobalSafetyEvents();
+  }
+
+  private pressFire(): void {
+    this.fEdge++;
+    this.onFirePress();
   }
 
   attachTouchOverlay(els: TouchOverlayElements): void {
@@ -243,7 +252,7 @@ export class InputController {
       this.fireRightPointerId = e.pointerId;
       this.fireRightLastX = e.clientX;
       this.fireRightLastY = e.clientY;
-      this.fEdge++;
+      this.pressFire();
       els.fireRightBtn.classList.add('pressed');
       try { els.fireRightBtn.setPointerCapture?.(e.pointerId); } catch { /* noop */ }
     });
@@ -275,7 +284,7 @@ export class InputController {
       e.stopPropagation();
       this.onFirstGesture();
       this.fireLeftPointerId = e.pointerId;
-      this.fEdge++;
+      this.pressFire();
       els.fireLeftBtn.classList.add('pressed');
       try { els.fireLeftBtn.setPointerCapture?.(e.pointerId); } catch { /* noop */ }
     });
@@ -397,20 +406,22 @@ export class InputController {
     // Scoreboard hold button
     add(els.scoreBtn, 'pointerdown', (ev) => {
       const e = ev as PointerEvent;
-      if (!this.active) return;
+      if (!this.active || this.scorePointerId !== null) return;
       e.preventDefault();
       e.stopPropagation();
-      this.touchScoreHeld = true;
+      this.scorePointerId = e.pointerId;
+      try { els.scoreBtn.setPointerCapture(e.pointerId); } catch { /* implicit touch capture */ }
       this.onScoreToggle(true);
     });
-    const endScore = () => {
-      if (this.touchScoreHeld) {
-        this.touchScoreHeld = false;
-        this.onScoreToggle(false);
+    const endScore = (ev: Event) => {
+      if (this.scorePointerId === (ev as PointerEvent).pointerId) {
+        this.scorePointerId = null;
+        if (!this.scoreKeyHeld) this.onScoreToggle(false);
       }
     };
     add(els.scoreBtn, 'pointerup', endScore);
     add(els.scoreBtn, 'pointercancel', endScore);
+    add(els.scoreBtn, 'lostpointercapture', endScore);
   }
 
   private applyTouchLookDelta(dx: number, dy: number): void {
@@ -427,6 +438,8 @@ export class InputController {
       this.onFirstGesture();
       if (e.code === 'Tab') {
         e.preventDefault();
+        if (this.scoreKeyHeld) return;
+        this.scoreKeyHeld = true;
         this.onScoreToggle(true);
         return;
       }
@@ -460,7 +473,8 @@ export class InputController {
     const onKeyUp = (e: KeyboardEvent) => {
       this.keys.delete(e.code);
       if (e.code === 'Tab') {
-        this.onScoreToggle(false);
+        this.scoreKeyHeld = false;
+        if (this.scorePointerId === null) this.onScoreToggle(false);
       }
     };
 
@@ -482,7 +496,7 @@ export class InputController {
       }
       if (e.button === 0) {
         this.mouseFire = true;
-        this.fEdge++;
+        this.pressFire();
       } else if (e.button === 2) {
         this.mouseAds = true;
       }
@@ -640,7 +654,7 @@ export class InputController {
     return this.pointerLocked;
   }
 
-  clearInputs(): void {
+  clearInputs(keepScoreboard = false): void {
     this.keys.clear();
     this.mouseFire = false;
     this.mouseAds = false;
@@ -655,8 +669,9 @@ export class InputController {
     this.aimPointerId = null;
     this.touchAds = false;
     this.touchCrouch = false;
-    if (this.touchScoreHeld) {
-      this.touchScoreHeld = false;
+    if (!keepScoreboard && (this.scorePointerId !== null || this.scoreKeyHeld)) {
+      this.scoreKeyHeld = false;
+      this.scorePointerId = null;
       this.onScoreToggle(false);
     }
     if (this.touchEls) {

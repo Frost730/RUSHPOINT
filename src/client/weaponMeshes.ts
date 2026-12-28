@@ -35,15 +35,16 @@ export interface WeaponMaterials {
 
 export function createWeaponMaterials(): { mats: WeaponMaterials; list: THREE.Material[] } {
   const m: WeaponMaterials = {
-    steelDark: new THREE.MeshStandardMaterial({ color: '#1F2831', flatShading: true, roughness: 0.42, metalness: 0.52 }),
-    steelMid: new THREE.MeshStandardMaterial({ color: '#4B5B69', flatShading: true, roughness: 0.44, metalness: 0.46 }),
-    polymer: new THREE.MeshStandardMaterial({ color: '#2F3B45', flatShading: true, roughness: 0.72, metalness: 0.12 }),
-    rifleTan: new THREE.MeshStandardMaterial({ color: '#C2B18E', flatShading: true, roughness: 0.66, metalness: 0.08 }),
+    // A cool reflection floor keeps the steel readable in shadow without a cubemap.
+    steelDark: new THREE.MeshStandardMaterial({ color: '#2B3845', emissive: '#0D141C', flatShading: true, roughness: 0.4, metalness: 0.42 }),
+    steelMid: new THREE.MeshStandardMaterial({ color: '#75899A', emissive: '#16212A', flatShading: true, roughness: 0.33, metalness: 0.54 }),
+    polymer: new THREE.MeshStandardMaterial({ color: '#394550', flatShading: true, roughness: 0.8, metalness: 0.04 }),
+    rifleTan: new THREE.MeshStandardMaterial({ color: '#D0B789', flatShading: true, roughness: 0.62, metalness: 0.08 }),
     ivory: new THREE.MeshStandardMaterial({ color: '#F0E9DA', flatShading: true, roughness: 0.62, metalness: 0.05 }),
     orange: new THREE.MeshStandardMaterial({ color: '#F26419', flatShading: true, roughness: 0.48, metalness: 0.12 }),
-    wood: new THREE.MeshStandardMaterial({ color: '#8A5634', flatShading: true, roughness: 0.78, metalness: 0.04 }),
+    wood: new THREE.MeshStandardMaterial({ color: '#AA6036', flatShading: true, roughness: 0.54 }),
     rubber: new THREE.MeshStandardMaterial({ color: '#171C21', flatShading: true, roughness: 0.92, metalness: 0.04 }),
-    brass: new THREE.MeshStandardMaterial({ color: '#D9B14C', flatShading: true, roughness: 0.35, metalness: 0.72 }),
+    brass: new THREE.MeshStandardMaterial({ color: '#EAB955', emissive: '#261803', flatShading: true, roughness: 0.32, metalness: 0.56 }),
     shellRed: new THREE.MeshStandardMaterial({ color: '#C63D32', flatShading: true, roughness: 0.55, metalness: 0.08 }),
     opticGlass: new THREE.MeshStandardMaterial({
       color: '#5CE1F5',
@@ -51,9 +52,10 @@ export function createWeaponMaterials(): { mats: WeaponMaterials; list: THREE.Ma
       roughness: 0.1,
       metalness: 0.45,
       transparent: true,
-      opacity: 0.22,
+      opacity: 0.15,
+      depthWrite: false,
     }),
-    glowDot: new THREE.MeshBasicMaterial({ color: '#FF6A28' }),
+    glowDot: new THREE.MeshBasicMaterial({ color: '#FF6020', toneMapped: false }),
     lensWhite: new THREE.MeshBasicMaterial({ color: '#FFF6D8' }),
     cyanAccent: new THREE.MeshStandardMaterial({ color: '#22B8CF', flatShading: true, roughness: 0.5, metalness: 0.15 }),
   };
@@ -62,7 +64,7 @@ export function createWeaponMaterials(): { mats: WeaponMaterials; list: THREE.Ma
 
 // Only combine siblings with the same opaque finish. A magazine, slide, bolt
 // or pump stays on its own pivot, and lenses keep their transparency order.
-function batchViewWeapon(group: THREE.Group, geos: THREE.BufferGeometry[]): void {
+export function batchViewWeapon(group: THREE.Group, geos: THREE.BufferGeometry[]): void {
   const batches = new Map<THREE.Material, THREE.Mesh[]>();
   for (const part of group.children) {
     if (part instanceof THREE.Group) batchViewWeapon(part, geos);
@@ -268,7 +270,7 @@ export function buildDetailedWeapon(
 
     muzzleLocal = new THREE.Vector3(0, 0.024, -0.71);
     ejectLocal = new THREE.Vector3(0.042, 0.028, -0.088);
-    leftHandLocal = new THREE.Vector3(0, -0.032, -0.32);
+    leftHandLocal = new THREE.Vector3(-0.004, -0.038, -0.32);
     rightHandLocal = new THREE.Vector3(0, -0.080, 0.015);
   } else if (id === 'smg') {
     // Compact machined Skiff SMG body
@@ -320,7 +322,7 @@ export function buildDetailedWeapon(
 
     muzzleLocal = new THREE.Vector3(0, 0.018, -0.39);
     ejectLocal = new THREE.Vector3(0.038, 0.028, -0.095);
-    leftHandLocal = new THREE.Vector3(0, -0.048, -0.22);
+    leftHandLocal = new THREE.Vector3(-0.006, -0.051, -0.22);
     rightHandLocal = new THREE.Vector3(0, -0.075, 0.005);
   } else if (id === 'shotgun') {
     // Heavy steel receiver
@@ -372,7 +374,7 @@ export function buildDetailedWeapon(
 
     muzzleLocal = new THREE.Vector3(0, 0.036, -0.66);
     ejectLocal = new THREE.Vector3(0.042, 0.026, -0.09);
-    leftHandLocal = new THREE.Vector3(0, -0.024, -0.33);
+    leftHandLocal = new THREE.Vector3(0, -0.045, -0.33);
     rightHandLocal = new THREE.Vector3(0, -0.055, 0.025);
   } else if (id === 'sniper') {
     // Tidebolt SR — long-range precision coastal bolt-action sniper rifle!
@@ -438,9 +440,20 @@ export function buildDetailedWeapon(
     box(group, 0.034, 0.014, 0.068, M.steelDark, 0, -0.008, -0.155); // under rail
     box(group, 0.014, 0.010, 0.054, M.polymer, 0, -0.030, -0.058); // trigger guard
     box(group, 0.008, 0.020, 0.010, M.orange, 0, -0.015, -0.048, 0.2); // orange match trigger
-    box(group, 0.038, 0.105, 0.052, M.rubber, 0, -0.054, 0.002, 0.24); // grip
-    box(group, 0.042, 0.068, 0.036, M.polymer, 0, -0.054, 0.004, 0.24); // side grip panels
-    box(group, 0.042, 0.014, 0.058, M.orange, 0, -0.106, 0.018, 0.24); // mag baseplate
+    const gripAngle = isFirstPerson ? -0.24 : 0.24;
+    box(group, 0.038, 0.105, 0.052, M.rubber, 0, -0.054, 0.002, gripAngle); // grip
+    box(group, 0.042, 0.068, 0.036, M.polymer, 0, -0.054, 0.004, gripAngle); // side grip panels
+    if (isFirstPerson) {
+      // The magazine slides along the rake of the grip.
+      magPart = new THREE.Group();
+      magPart.position.set(0, -0.106, 0.018);
+      magPart.rotation.x = gripAngle;
+      box(magPart, 0.028, 0.088, 0.04, M.steelDark, 0, 0.047, 0);
+      box(magPart, 0.042, 0.014, 0.058, M.orange, 0, 0, 0);
+      group.add(magPart);
+    } else {
+      box(group, 0.042, 0.014, 0.058, M.orange, 0, -0.106, 0.018, 0.24);
+    }
 
     // Dark recessed steel barrel
     cyl(group, 0.011, 0.011, 0.12, 8, M.steelDark, 0, 0.040, -0.16);
@@ -462,7 +475,7 @@ export function buildDetailedWeapon(
 
     muzzleLocal = new THREE.Vector3(0, 0.040, -0.22);
     ejectLocal = new THREE.Vector3(0.032, 0.048, -0.10);
-    leftHandLocal = new THREE.Vector3(-0.02, -0.056, -0.01);
+    leftHandLocal = new THREE.Vector3(-0.026, -0.061, -0.016);
     rightHandLocal = new THREE.Vector3(0, -0.056, 0.005);
   }
 

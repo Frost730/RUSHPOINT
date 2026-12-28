@@ -3,6 +3,26 @@ import { TEAM_COLORS } from '../shared/constants.js';
 import type { TeamId, WeaponId } from '../shared/types.js';
 import { PlayerAssets, type RigidPart } from './modelAssets.js';
 
+interface RemoteFrame {
+  speed: number;
+  dx: number;
+  dz: number;
+  step: number;
+  pitch: number;
+  alive: boolean;
+  crouching: boolean;
+  grounded: boolean;
+  sprinting: boolean;
+  protected: boolean;
+  reloading: boolean;
+  firing: boolean;
+  weaponId: WeaponId;
+  markerVisible: boolean;
+  shadowOffsetY: number;
+  viewDistanceSq: number;
+  reducedMotion: boolean;
+}
+
 function makeMarkerSprite(
   team: TeamId,
   name: string,
@@ -226,7 +246,11 @@ export class RemotePlayerModel {
   private ownMaterials: THREE.Material[] = [];
   private ownGeos: THREE.BufferGeometry[] = [];
   private ownTextures: THREE.Texture[] = [];
-  private walkPhase = 0;
+  private forward = 0;
+  private lateral = 0;
+  private fallTime = 0;
+  private readonly fallAxis = new THREE.Vector3(1, 0, 0);
+  private readonly impulse = new THREE.Vector3();
   private recoilKick = 0;
   private currentName: string;
   private currentWeapon: WeaponId;
@@ -333,9 +357,12 @@ export class RemotePlayerModel {
     return g;
   }
 
-  preparePatch(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene): void {
+  prepareDetails(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene): void {
     renderer.initTexture(this.patch.material.map!);
-    renderer.compile(this.patch, camera, scene);
+    renderer.initTexture(this.markerTex);
+    // Nameplates stay hidden until line of sight opens. Compile the sprite
+    // and suit variants here without changing visibility or drawing a frame.
+    renderer.compile(this.group, camera, scene);
   }
 
   private setWeapon(id: WeaponId): void {
@@ -373,21 +400,56 @@ export class RemotePlayerModel {
     this.group.add(this.marker);
   }
 
-  update(
-    dt: number,
-    speed: number,
-    pitch: number,
-    alive: boolean,
-    crouching: boolean,
-    grounded: boolean,
-    isProtected: boolean,
-    reloading: boolean,
-    firing: boolean,
-    weaponId: WeaponId,
-    markerVisible: boolean,
-    shadowOffsetY = 0,
-    viewDistanceSq = 0
-  ): void {
+  setFallDirection(dx: number, dz: number): void {
+    // The kill feed precedes the death snapshot. Hold the direction until
+    // interpolation reaches it, leaving the living pose untouched.
+    this.impulse.set(dx, 0, dz).normalize();
+  }
+
+  private fall(dt: number, ground: number, reduced: boolean): void {
+    if (!this.fallTime) {
+      const { x, z } = this.impulse;
+      const yaw = this.group.rotation.y;
+      // Convert the world impulse to the player's yaw frame. Rotate about
+      // the horizontal axis perpendicular to it, pivoting around the hips.
+      if (x || z) {
+        this.fallAxis.set(x * Math.sin(yaw) + z * Math.cos(yaw), 0, z * Math.sin(yaw) - x * Math.cos(yaw));
+      } else {
+        this.fallAxis.set(1, 0, 0);
+      }
+      this.impulse.set(0, 0, 0);
+    }
+    this.fallTime = reduced ? 1 : Math.min(1, this.fallTime + dt / 0.52);
+    const t = this.fallTime;
+    const angle = THREE.MathUtils.smoothstep(t, 0, 0.93) * Math.PI / 2;
+    const hip = this.upperBody.position.y;
+    const shift = (0.26 - hip) * Math.sin(angle);
+    const side = -this.fallAxis.z;
+    const clearance = 0.245 + 0.045 * Math.abs(side);
+    this.bodyRoot.quaternion.setFromAxisAngle(this.fallAxis, angle);
+    this.bodyRoot.position.set(
+      -this.fallAxis.z * shift,
+      clearance * (1 - Math.cos(angle)) + ground * t * t,
+      this.fallAxis.x * shift
+    );
+    const blend = reduced ? 1 : 1 - Math.exp(-12 * dt);
+    const relax = THREE.MathUtils.lerp;
+    this.upperBody.rotation.x = relax(this.upperBody.rotation.x, 0, blend);
+    this.upperBody.rotation.z = relax(this.upperBody.rotation.z, 0, blend);
+    this.aimPivot.rotation.x = relax(this.aimPivot.rotation.x, -1.25, blend);
+    this.aimPivot.rotation.z = relax(this.aimPivot.rotation.z, 0.34, blend);
+    this.leftLeg.rotation.x = relax(this.leftLeg.rotation.x, 0.16, blend);
+    this.rightLeg.rotation.x = relax(this.rightLeg.rotation.x, -0.06, blend);
+    // On a side fall, fold the upper leg across instead of leaving it suspended.
+    this.leftLeg.rotation.z = relax(this.leftLeg.rotation.z, -0.17 + Math.max(0, side) * 0.42, blend);
+    this.rightLeg.rotation.z = relax(this.rightLeg.rotation.z, 0.15 + Math.min(0, side) * 0.39, blend);
+    this.leftKnee.rotation.x = relax(this.leftKnee.rotation.x, -0.34, blend);
+    this.rightKnee.rotation.x = relax(this.rightKnee.rotation.x, -0.12, blend);
+  }
+
+  update(dt: number, frame: RemoteFrame): void {
+    const { alive, crouching, grounded, protected: isProtected, reloading, firing,
+      pitch, weaponId, markerVisible, shadowOffsetY, viewDistanceSq } = frame;
     // Two thresholds prevent flicker as a moving player crosses the boundary.
     const distant = viewDistanceSq > (this.distant ? 14 * 14 : 17 * 17);
     if (distant !== this.distant) {
@@ -415,81 +477,81 @@ export class RemotePlayerModel {
     }
 
     if (!alive) {
-      this.group.visible = true;
-      this.upperBody.rotation.x = THREE.MathUtils.lerp(this.upperBody.rotation.x, -1.42, Math.min(1, dt * 10));
-      this.upperBody.position.y = THREE.MathUtils.lerp(this.upperBody.position.y, 0.22, Math.min(1, dt * 10));
-      this.leftLeg.rotation.x = 0.22;
-      this.rightLeg.rotation.x = -0.25;
-      this.leftKnee.rotation.x = 0.2;
-      this.rightKnee.rotation.x = 0.15;
+      this.fall(dt, shadowOffsetY, frame.reducedMotion);
       return;
     }
 
-    const targetHipY = crouching ? 0.38 : 0.80;
-    const blend = Math.min(1, dt * 14);
-    this.upperBody.position.y = THREE.MathUtils.lerp(this.upperBody.position.y, targetHipY, blend);
-    this.upperBody.rotation.x = THREE.MathUtils.lerp(this.upperBody.rotation.x, crouching ? -0.26 : 0, blend);
-    this.headPivot.position.y = THREE.MathUtils.lerp(this.headPivot.position.y, crouching ? 0.57 : 0.68, blend);
-    this.aimPivot.position.y = THREE.MathUtils.lerp(this.aimPivot.position.y, crouching ? 0.42 : 0.50, blend);
-    this.leftLeg.position.y = THREE.MathUtils.lerp(this.leftLeg.position.y, targetHipY, blend);
-    this.rightLeg.position.y = THREE.MathUtils.lerp(this.rightLeg.position.y, targetHipY, blend);
+    const respawned = this.fallTime > 0;
+    if (respawned) {
+      this.fallTime = this.forward = this.lateral = this.recoilKick = 0;
+      this.bodyRoot.position.set(0, 0, 0);
+      this.bodyRoot.quaternion.identity();
+    }
+    const blend = respawned ? 1 : 1 - Math.exp(-16 * dt);
+    const lerp = THREE.MathUtils.lerp;
+    const dist = Math.hypot(frame.dx, frame.dz);
+    const yaw = this.group.rotation.y;
+    const travel = dist > 0.0001 && grounded ? Math.min(1, frame.speed / 5) / dist : 0;
+    const forward = -(frame.dx * Math.sin(yaw) + frame.dz * Math.cos(yaw)) * travel;
+    const side = (frame.dx * Math.cos(yaw) - frame.dz * Math.sin(yaw)) * travel;
+    this.forward = lerp(this.forward, forward, blend);
+    this.lateral = lerp(this.lateral, side, blend);
+
+    // One half-cycle per footstep, including backward travel and strafes.
+    const phase = frame.step * Math.PI;
+    const swing = Math.sin(phase);
+    const passing = Math.cos(phase);
+    const pace = Math.min(1, Math.hypot(this.forward, this.lateral));
+    const run = frame.sprinting && !crouching;
+    const stride = run ? 0.62 : 0.43;
+    const weight = frame.reducedMotion ? 0 : pace;
+    const drop = crouching ? 0 : (run ? 0.083 : 0.045) * swing * swing * weight;
+    const targetHipY = (crouching ? 0.38 : 0.80) - drop;
+    const hipY = lerp(this.upperBody.position.y, targetHipY, blend);
+    this.upperBody.position.y = this.leftLeg.position.y = this.rightLeg.position.y = hipY;
+    const lean = crouching ? -0.26 : (run ? -0.14 : -0.045) * this.forward * weight;
+    this.upperBody.rotation.x = lerp(this.upperBody.rotation.x, lean, blend);
+    this.upperBody.rotation.z = lerp(this.upperBody.rotation.z, (-0.075 * this.lateral + 0.025 * swing) * weight, blend);
+    this.headPivot.position.y = lerp(this.headPivot.position.y, crouching ? 0.57 : 0.68, blend);
+    this.aimPivot.position.y = lerp(this.aimPivot.position.y, crouching ? 0.42 : 0.50, blend);
     this.marker.position.y = crouching ? 1.66 : 2.28;
 
-    // Articulated leg animations: airborne jump tuck / crouch kneel (matches 1.28m hitbox!) / walk-sprint cycle
-    if (!grounded) {
-      this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 0.48, blend);
-      this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -0.78, blend);
-      this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.28, blend);
-      this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -0.52, blend);
-    } else if (crouching) {
-      if (speed > 0.3) {
-        this.walkPhase += dt * (4.4 + speed * 1.15);
-        const shuffle = Math.sin(this.walkPhase) * 0.18;
-        this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 1.42 + shuffle, blend);
-        this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -2.20 - Math.abs(shuffle) * 0.4, blend);
-        this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.18 - shuffle, blend);
-        this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -1.39 + shuffle * 0.4, blend);
-      } else {
-        this.leftLeg.rotation.x = THREE.MathUtils.lerp(this.leftLeg.rotation.x, 1.42, blend);
-        this.leftKnee.rotation.x = THREE.MathUtils.lerp(this.leftKnee.rotation.x, -2.20, blend);
-        this.rightLeg.rotation.x = THREE.MathUtils.lerp(this.rightLeg.rotation.x, -0.18, blend);
-        this.rightKnee.rotation.x = THREE.MathUtils.lerp(this.rightKnee.rotation.x, -1.39, blend);
-      }
-    } else if (speed > 0.3) {
-      this.walkPhase += dt * (4.8 + speed * 1.15);
-      const amp = Math.min(0.65, speed * 0.082);
-      const lSwing = Math.sin(this.walkPhase) * amp;
-      const rSwing = -lSwing;
-      this.leftLeg.rotation.x = lSwing;
-      this.rightLeg.rotation.x = rSwing;
-      this.leftKnee.rotation.x = -Math.max(0, -lSwing) * 0.72;
-      this.rightKnee.rotation.x = -Math.max(0, -rSwing) * 0.72;
-    } else {
-      const idleDecay = Math.exp(-12 * dt);
-      this.leftLeg.rotation.x *= idleDecay;
-      this.rightLeg.rotation.x *= idleDecay;
-      this.leftKnee.rotation.x *= idleDecay;
-      this.rightKnee.rotation.x *= idleDecay;
-    }
+    // Flex the returning knee and compensate at the hip to lift the boot.
+    // Keep the support leg extended and blend into jumps and kneeling.
+    const leftLift = Math.max(0, passing) * pace * (run ? 1.04 : 0.64);
+    const rightLift = Math.max(0, -passing) * pace * (run ? 1.04 : 0.64);
+    const reach = swing * this.forward * (crouching ? 0.18 : stride);
+    const lateral = grounded ? swing * this.lateral * (crouching ? 0.15 : stride * 0.76) : 0;
+    const legBlend = respawned ? 1 : 1 - Math.exp(-26 * dt);
+    this.leftLeg.rotation.z = lerp(this.leftLeg.rotation.z, lateral, legBlend);
+    this.rightLeg.rotation.z = lerp(this.rightLeg.rotation.z, -lateral, legBlend);
+    this.leftLeg.rotation.x = lerp(this.leftLeg.rotation.x,
+      !grounded ? 0.48 : crouching ? 1.42 + reach : reach + leftLift * 0.5, legBlend);
+    this.rightLeg.rotation.x = lerp(this.rightLeg.rotation.x,
+      !grounded ? -0.28 : crouching ? -0.18 - reach : -reach + rightLift * 0.5, legBlend);
+    this.leftKnee.rotation.x = lerp(this.leftKnee.rotation.x,
+      !grounded ? -0.78 : crouching ? -2.2 - 0.2 * leftLift : -leftLift, legBlend);
+    this.rightKnee.rotation.x = lerp(this.rightKnee.rotation.x,
+      !grounded ? -0.52 : crouching ? -1.39 - 0.2 * rightLift : -rightLift, legBlend);
 
     if (firing) this.recoilKick = 0.085;
     else this.recoilKick = Math.max(0, this.recoilKick - dt * 0.55);
 
     const clampedPitch = Math.max(-0.9, Math.min(0.9, pitch));
-    const crouchPitchComp = crouching ? 0.26 : 0;
+    const pitchComp = -this.upperBody.rotation.x;
     this.headPivot.rotation.x = THREE.MathUtils.lerp(
       this.headPivot.rotation.x,
-      clampedPitch * 0.55 + crouchPitchComp,
+      clampedPitch * 0.55 + pitchComp,
       blend
     );
     const reloadTiltX = reloading ? -0.35 : 0;
     const reloadTiltZ = reloading ? 0.32 : 0;
     this.aimPivot.rotation.x = THREE.MathUtils.lerp(
       this.aimPivot.rotation.x,
-      clampedPitch + crouchPitchComp + reloadTiltX + this.recoilKick,
-      Math.min(1, dt * 18)
+      clampedPitch + pitchComp + reloadTiltX + this.recoilKick,
+      blend
     );
-    this.aimPivot.rotation.z = THREE.MathUtils.lerp(this.aimPivot.rotation.z, reloadTiltZ, Math.min(1, dt * 12));
+    this.aimPivot.rotation.z = THREE.MathUtils.lerp(this.aimPivot.rotation.z, reloadTiltZ, blend);
     this.weaponSocket.position.z = -0.24 + this.recoilKick * 0.45;
   }
 

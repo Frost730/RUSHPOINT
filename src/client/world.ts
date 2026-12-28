@@ -107,6 +107,8 @@ function buildSkyDome(def: MapDefinition): { mesh: THREE.Mesh; geo: THREE.Buffer
       topColor: { value: new THREE.Color(def.sky.topColor) },
       horizonColor: { value: new THREE.Color(def.sky.horizonColor) },
       groundColor: { value: new THREE.Color(def.sky.groundColor) },
+      sunDirection: { value: new THREE.Vector3(...def.sky.sunPos).normalize() },
+      sunColor: { value: new THREE.Color(def.sky.sunColor) },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -120,18 +122,53 @@ function buildSkyDome(def: MapDefinition): { mesh: THREE.Mesh; geo: THREE.Buffer
       uniform vec3 topColor;
       uniform vec3 horizonColor;
       uniform vec3 groundColor;
+      uniform vec3 sunDirection;
+      uniform vec3 sunColor;
       varying vec3 vWorldPos;
       void main() {
-        float h = normalize(vWorldPos).y;
+        vec3 ray = normalize(vWorldPos - cameraPosition);
+        float h = ray.y;
         vec3 col = h >= 0.0
           ? mix(horizonColor, topColor, pow(clamp(h, 0.0, 1.0), 0.58))
           : mix(horizonColor, groundColor, pow(clamp(-h, 0.0, 1.0), 0.45));
+        // Broad atmospheric glow above the lanes. No screen-space flare.
+        float facing = max(0.0, dot(ray, sunDirection));
+        float glow = 0.22 * pow(facing, 9.0) + 0.53 * pow(facing, 125.0);
+        col = mix(col, sunColor, glow + 0.22 * smoothstep(0.9992, 0.9996, facing));
         gl_FragColor = vec4(col, 1.0);
+        #include <colorspace_fragment>
       }
     `,
   });
   const mesh = new THREE.Mesh(geo, mat);
   return { mesh, geo, mat };
+}
+
+// Bake two soft bands at the foot of solid cover, including on low quality.
+// A single mesh covers the map. No screen-space pass or per-frame sampling.
+export function contactShadows(def: MapDefinition, small: boolean): THREE.BufferGeometry {
+  const positions: number[] = [], colors: number[] = [], indices: number[] = [];
+  for (const b of def.boxes) {
+    if ((b.gateForSmallTeams && !small) || b.solid === false || b.y > 0.02 || b.y + b.h < 0.3) continue;
+    const width = Math.min(0.6, 0.18 + b.h * 0.12);
+    for (const radius of [0, 0.33, 1]) {
+      const x = b.w / 2 + width * radius;
+      const z = b.d / 2 + width * radius;
+      const base = positions.length / 3;
+      positions.push(b.x - x, 0, b.z - z, b.x + x, 0, b.z - z, b.x + x, 0, b.z + z, b.x - x, 0, b.z + z);
+      for (let i = 0; i < 4; i++) {
+        colors.push(0.008, 0.014, 0.023, 0.28 * (1 - radius) ** 2);
+        if (radius === 0) continue;
+        const a = base + i, next = base + (i + 1) % 4;
+        indices.push(a - 4, next - 4, next, a - 4, next, a);
+      }
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+  geometry.setIndex(indices);
+  return geometry;
 }
 
 export function buildWorld(
@@ -177,6 +214,13 @@ export function buildWorld(
   floorMesh.position.set(0, -def.floorThickness * 0.5, 0);
   floorMesh.receiveShadow = enableShadows;
   group.add(floorMesh);
+
+  const contacts = new THREE.Mesh(trackGeo(contactShadows(def, small)), trackMat(new THREE.MeshBasicMaterial({
+    vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true,
+    polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  })));
+  contacts.renderOrder = -1;
+  group.add(contacts);
 
   // Untiled unit box for non-repeating materials (e.g. gate signs), plus world-scaled UV boxes for textured surfaces
   const unitBox = trackGeo(new THREE.BoxGeometry(1, 1, 1));

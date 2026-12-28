@@ -1,15 +1,49 @@
 import * as THREE from 'three';
 import { TEAM_COLORS } from '../shared/constants.js';
-import { WEAPONS } from '../shared/weapons.js';
+import { stroke, WeaponMotion, type WeaponFrame } from './weaponMotion.js';
 import type { TeamId, WeaponId } from '../shared/types.js';
-import { buildDetailedWeapon, type BuiltWeapon, type WeaponMaterials } from './weaponMeshes.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { batchViewWeapon, buildDetailedWeapon, type BuiltWeapon, type WeaponMaterials } from './weaponMeshes.js';
+
+const { lerp, smoothstep } = THREE.MathUtils;
+
+// Final sight heights match the optic or front bead in weaponMeshes.
+const POSE = {
+  carbine: { sight: 0.090, depth: 0.29, kick: 0.48, flash: 1.05 },
+  smg:     { sight: 0.086, depth: 0.22, kick: 0.36, flash: 0.85 },
+  shotgun: { sight: 0.085, depth: 0.26, kick: 1.25, flash: 1.45 },
+  sniper:  { sight: 0.088, depth: 0.22, kick: 1.45, flash: 1.65 },
+  pistol:  { sight: 0.066, depth: 0.26, kick: 0.65, flash: 1.05 },
+} as const;
+
+// Hot core and tapered side jets share one draw. The warm base fades to a
+// transparent orange tip so a muzzle flash cannot leave a solid silhouette.
+function flashGeometry(): THREE.BufferGeometry {
+  const jets = [];
+  for (let i = 0; i < 6; i++) {
+    const length = i === 0 ? 0.24 : 0.105 + 0.022 * (i % 3);
+    const geo = new THREE.ConeGeometry(i === 0 ? 0.043 : 0.027, length, 5, 2);
+    const colors = [];
+    const pos = geo.getAttribute('position');
+    for (let j = 0; j < pos.count; j++) {
+      const t = pos.getY(j) / length + 0.5;
+      colors.push(1, 0.93 - t * 0.86, 0.54 * (1 - t) ** 2, 1 - t);
+    }
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 4));
+    geo.translate(0, length * 0.5, 0);
+    geo.rotateX(i === 0 ? -Math.PI / 2 : -0.42);
+    geo.rotateZ(i * Math.PI * 2 / 5);
+    jets.push(geo);
+  }
+  return mergeGeometries(jets);
+}
 
 export class Viewmodel {
   readonly root = new THREE.Group();
   private gunAnchor = new THREE.Group();
   private readonly gunVisuals = new THREE.Group();
   private models: Record<WeaponId, BuiltWeapon>;
-  private muzzleFlashGroup = new THREE.Group();
+  readonly flash: THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
   private muzzleLight: THREE.PointLight | null = null;
   private sleeveMat: THREE.MeshStandardMaterial;
   private cuffMat: THREE.MeshStandardMaterial;
@@ -17,18 +51,9 @@ export class Viewmodel {
   private skinMat: THREE.MeshStandardMaterial;
   private leftArmGroup = new THREE.Group();
   private rightArmGroup = new THREE.Group();
-  private recoilKick = 0;
-  private recoilRoll = 0;
-  private flashTimer = 0;
-  private bobTime = 0;
-  private adsBlend = 0;
-  private sprintBlend = 0;
-  private fireStraightenTimer = 0;
-  private reloadBlend = 0;
-  private swapDip = 0;
-  private pumpTimer = 0;
-  private boltTimer = 0;
-  private slideKick = 0;
+  private readonly motion = new WeaponMotion();
+  private readonly magHome = new THREE.Vector3();
+  private pendingCase = false;
   private activeWeapon: WeaponId = 'carbine';
   private geos: THREE.BufferGeometry[] = [];
   private mats: THREE.Material[] = [];
@@ -39,7 +64,7 @@ export class Viewmodel {
 
     this.sleeveMat = this.trackMat(new THREE.MeshStandardMaterial({ color: TEAM_COLORS[0], flatShading: true, roughness: 0.72 }));
     this.cuffMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#10243B', flatShading: true, roughness: 0.78 }));
-    this.gloveMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#202B34', flatShading: true, roughness: 0.86 }));
+    this.gloveMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#344452', flatShading: true, roughness: 0.86 }));
     this.skinMat = this.trackMat(new THREE.MeshStandardMaterial({ color: '#D8B296', flatShading: true, roughness: 0.85 }));
 
     this.models = {
@@ -55,24 +80,32 @@ export class Viewmodel {
     const buildArmRig = (side: 'left' | 'right') => {
       const g = new THREE.Group();
       const box = (w: number, h: number, d: number, mat: THREE.Material, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) => {
-        const m = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(w, h, d)), mat);
+        const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
         m.position.set(x, y, z);
         if (rx || ry || rz) m.rotation.set(rx, ry, rz);
         g.add(m);
       };
       if (side === 'right') {
-        box(0.086, 0.080, 0.34, this.sleeveMat, 0.030, -0.068, 0.21, -0.18, 0.12, 0);
-        box(0.082, 0.076, 0.052, this.cuffMat, 0.012, -0.044, 0.062, -0.12, 0.09, 0);
-        box(0.066, 0.064, 0.088, this.gloveMat, 0, -0.012, 0.01);
-        box(0.030, 0.030, 0.042, this.skinMat, -0.024, 0.020, -0.016);
-        box(0.018, 0.048, 0.026, this.skinMat, 0.028, 0.012, -0.026, 0.2);
+        box(0.086, 0.080, 0.34, this.sleeveMat, 0.030, -0.068, 0.21, 0.18, 0.12, 0);
+        box(0.082, 0.076, 0.052, this.cuffMat, 0.012, -0.044, 0.062, 0.12, 0.09, 0);
+        // Offset the palm to the outside of the grip and curl the index
+        // finger back toward the trigger instead of crossing the receiver.
+        box(0.046, 0.068, 0.069, this.gloveMat, 0.018, -0.012, 0.015, 0.12);
+        box(0.054, 0.042, 0.028, this.gloveMat, 0.002, -0.021, -0.024, 0.14);
+        box(0.018, 0.023, 0.050, this.skinMat, -0.022, 0.013, 0.002, 0.26);
+        box(0.016, 0.016, 0.048, this.skinMat, 0.026, 0.023, -0.024, 0.16, 0.18);
+        box(0.027, 0.016, 0.016, this.skinMat, 0.012, 0.027, -0.043);
       } else {
-        // Support arm tucked cleanly underneath the handguard/pump (no block poking left!)
-        box(0.074, 0.068, 0.36, this.sleeveMat, -0.062, -0.088, 0.17, -0.22, -0.32, 0.08);
-        box(0.070, 0.064, 0.048, this.cuffMat, -0.018, -0.044, 0.036, -0.18, -0.26, 0.06);
-        box(0.062, 0.048, 0.082, this.gloveMat, 0, -0.016, 0);
-        box(0.018, 0.040, 0.062, this.skinMat, 0.028, 0.004, -0.004);
+        box(0.074, 0.068, 0.36, this.sleeveMat, -0.062, -0.082, 0.17, 0.23, -0.32, 0.08);
+        box(0.070, 0.064, 0.048, this.cuffMat, -0.018, -0.044, 0.036, 0.2, -0.26, 0.06);
+        box(0.069, 0.04, 0.082, this.gloveMat, 0, -0.016, 0);
+        box(0.018, 0.042, 0.068, this.gloveMat, -0.031, 0.004, 0, 0, 0, 0.15);
+        box(0.017, 0.022, 0.061, this.skinMat, -0.035, 0.026, -0.012, 0.24);
+        for (let i = 0; i < 4; i++) {
+          box(0.017, 0.038 - i * 0.003, 0.016, this.skinMat, 0.032, 0.006, -0.03 + i * 0.019, 0, 0, 0.2);
+        }
       }
+      batchViewWeapon(g, this.geos);
       return g;
     };
 
@@ -80,35 +113,24 @@ export class Viewmodel {
     this.leftArmGroup = buildArmRig('left');
     this.gunVisuals.add(this.rightArmGroup);
     this.gunVisuals.add(this.leftArmGroup);
-    this.positionArmsForWeapon('carbine');
+    this.magHome.copy(this.models.carbine.magPart!.position);
 
-    // Multi-lobed glowing muzzle flash star + white hot inner core
-    const outerMat = this.trackMat(new THREE.MeshBasicMaterial({ color: '#FF9B38', transparent: true, opacity: 0.90 }));
-    const innerMat = this.trackMat(new THREE.MeshBasicMaterial({ color: '#FFFCE0', transparent: true, opacity: 0.96 }));
-    const spikeGeo = this.trackGeo(new THREE.ConeGeometry(0.048, 0.24, 5));
-    spikeGeo.rotateX(-Math.PI / 2);
-    const front = new THREE.Mesh(spikeGeo, outerMat);
-    front.position.set(0, 0, -0.11);
-    this.muzzleFlashGroup.add(front);
+    this.flash = new THREE.Mesh(this.trackGeo(flashGeometry()), this.trackMat(new THREE.MeshBasicMaterial({
+      vertexColors: true, transparent: true, depthWrite: false, toneMapped: false,
+    })));
+    this.flash.visible = false;
+    this.gunVisuals.add(this.flash);
+    this.setPointLight(enablePointLight);
+  }
 
-    for (let i = 0; i < 4; i++) {
-      const ang = (i / 4) * Math.PI * 2 + Math.PI / 4;
-      const petalGeo = this.trackGeo(new THREE.ConeGeometry(0.032, 0.13, 4));
-      const petal = new THREE.Mesh(petalGeo, outerMat);
-      petal.rotation.z = ang;
-      petal.position.set(Math.sin(-ang) * 0.055, Math.cos(-ang) * 0.055, -0.02);
-      this.muzzleFlashGroup.add(petal);
-    }
-    const core = new THREE.Mesh(this.trackGeo(new THREE.OctahedronGeometry(0.052, 0)), innerMat);
-    core.scale.set(0.9, 0.9, 1.5);
-    this.muzzleFlashGroup.add(core);
-    this.muzzleFlashGroup.visible = false;
-    this.gunVisuals.add(this.muzzleFlashGroup);
-
-    if (enablePointLight) {
-      this.muzzleLight = new THREE.PointLight('#FFB74D', 0, 6.5);
-      this.muzzleLight.position.set(0, 0.04, -0.62);
+  setPointLight(enabled: boolean): void {
+    if (enabled && !this.muzzleLight) {
+      this.muzzleLight = new THREE.PointLight('#FFB74D', 0, 4);
       this.gunAnchor.add(this.muzzleLight);
+    } else if (!enabled && this.muzzleLight) {
+      this.gunAnchor.remove(this.muzzleLight);
+      this.muzzleLight.dispose();
+      this.muzzleLight = null;
     }
   }
 
@@ -121,10 +143,13 @@ export class Viewmodel {
     return m;
   }
 
-  private positionArmsForWeapon(id: WeaponId): void {
-    const bw = this.models[id];
-    this.rightArmGroup.position.copy(bw.rightHandLocal);
-    this.leftArmGroup.position.copy(bw.leftHandLocal);
+  private showWeapon(id: WeaponId): void {
+    if (id === this.activeWeapon) return;
+    this.gunVisuals.remove(this.models[this.activeWeapon].group);
+    this.activeWeapon = id;
+    const model = this.models[id];
+    this.gunVisuals.add(model.group);
+    if (model.magPart) this.magHome.copy(model.magPart.position);
   }
 
   setTeam(team: TeamId): void {
@@ -135,19 +160,31 @@ export class Viewmodel {
     this.sleeveMat.color.set(hex);
   }
 
-  setWeapon(weapon: WeaponId): void {
-    if (weapon === this.activeWeapon) return;
-    this.gunVisuals.remove(this.models[this.activeWeapon].group);
-    this.activeWeapon = weapon;
-    this.gunVisuals.add(this.models[weapon].group);
-    this.swapDip = 1.0;
-    this.pumpTimer = 0;
-    this.boltTimer = 0;
-    this.positionArmsForWeapon(weapon);
+  setWeapon(weapon: WeaponId, animate = false): void {
+    // Restore the bind pose before shelving an interrupted reload.
+    this.models[this.activeWeapon].magPart?.position.copy(this.magHome);
+    this.pendingCase = false;
+    this.flash.visible = false;
+    if (this.muzzleLight) this.muzzleLight.intensity = 0;
+    if (animate) {
+      this.motion.swap(weapon);
+    } else {
+      this.motion.reset(weapon);
+      this.showWeapon(weapon);
+      this.gunVisuals.visible = true;
+    }
   }
 
   getAdsBlend(): number {
-    return this.adsBlend;
+    return this.motion.ads;
+  }
+
+  get zoom(): number {
+    return this.motion.zoom;
+  }
+
+  get scoped(): boolean {
+    return this.motion.scoped;
   }
 
   getMuzzleWorldPosition(out = new THREE.Vector3()): THREE.Vector3 {
@@ -165,185 +202,128 @@ export class Viewmodel {
   }
 
   triggerFire(): void {
-    this.recoilKick =
-      this.activeWeapon === 'sniper'
-        ? 1.45
-        : this.activeWeapon === 'shotgun'
-        ? 1.25
-        : this.activeWeapon === 'pistol'
-        ? 0.65
-        : this.activeWeapon === 'carbine'
-        ? 0.48
-        : 0.36;
-    this.recoilRoll = (Math.random() - 0.5) * 0.05;
-    this.fireStraightenTimer = 0.25;
-    this.slideKick = 1.0;
-    if (this.activeWeapon === 'shotgun') {
-      this.pumpTimer = 0.62;
-    } else if (this.activeWeapon === 'sniper') {
-      this.boltTimer = 0.88;
-    }
-
-    this.flashTimer = this.activeWeapon === 'sniper' ? 0.08 : 0.06;
+    this.motion.fire();
+    this.showWeapon(this.motion.weapon);
+    this.pendingCase = this.activeWeapon === 'shotgun' || this.activeWeapon === 'sniper';
     const bw = this.models[this.activeWeapon];
-    this.muzzleFlashGroup.position.copy(bw.muzzleLocal);
-    this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI * 2;
-    const sc =
-      this.activeWeapon === 'sniper'
-        ? 1.65
-        : this.activeWeapon === 'shotgun'
-        ? 1.45
-        : this.activeWeapon === 'smg'
-        ? 0.85
-        : 1.05;
-    this.muzzleFlashGroup.scale.setScalar(sc);
-    this.muzzleFlashGroup.visible = true;
-    if (this.muzzleLight) {
-      this.muzzleLight.position.copy(bw.muzzleLocal);
-    }
+    this.flash.position.copy(bw.muzzleLocal);
+    this.flash.rotation.z = Math.random() * Math.PI * 2;
+    if (this.muzzleLight) this.muzzleLight.position.copy(bw.muzzleLocal);
   }
 
-  update(
-    dt: number,
-    speed: number,
-    ads: boolean,
-    reloading: boolean,
-    sprinting: boolean,
-    reducedMotion: boolean,
-    reloadPct = 0
-  ): void {
-    const weapon = WEAPONS[this.activeWeapon];
-    // Match the camera zoom. Reach 95% of the transition at the weapon's ADS time.
-    this.adsBlend = THREE.MathUtils.damp(this.adsBlend, ads && !reloading ? 1 : 0, 3 / weapon.adsTimeSec, dt);
-    this.reloadBlend = THREE.MathUtils.lerp(this.reloadBlend, reloading ? 1 : 0, Math.min(1, dt * 10));
-    this.recoilKick = Math.max(0, this.recoilKick - dt * weapon.recoilRecoveryRate);
-    this.recoilRoll = THREE.MathUtils.lerp(this.recoilRoll, 0, Math.min(1, dt * 10));
-    this.slideKick = Math.max(0, this.slideKick - dt * 14);
-    this.swapDip = Math.max(0, this.swapDip - dt * 4.5);
+  private reloadMagazine(mag: THREE.Group, r: number): void {
+    const sniper = this.activeWeapon === 'sniper';
+    const pistol = this.activeWeapon === 'pistol';
+    const start = sniper ? 0.22 : 0.11;
+    const insert = sniper ? 0.44 : pistol ? 0.41 : 0.46;
+    const drop = stroke(r, start, start + 0.13, insert, insert + 0.13);
+    const reach = stroke(r, 0, start, insert + 0.13, insert + 0.3);
+    const distance = drop * (pistol ? 0.112 : 0.16);
+    mag.position.copy(this.magHome);
+    mag.position.y -= distance;
+    mag.position.z += pistol ? distance * 0.245 : 0;
+    mag.position.x -= 0.04 * smoothstep(drop, 0.72, 1);
 
-    if (this.flashTimer > 0) {
-      this.flashTimer -= dt;
-      if (this.flashTimer <= 0) {
-        this.muzzleFlashGroup.visible = false;
-      }
-    }
+    // Bring the support hand to the magwell, follow the magazine and regrip.
+    const hand = this.leftArmGroup;
+    hand.position.x = lerp(hand.position.x, mag.position.x - 0.024, reach);
+    hand.position.y = lerp(hand.position.y, mag.position.y - (pistol ? 0.008 : 0.054), reach);
+    hand.position.z = lerp(hand.position.z, mag.position.z, reach);
+    hand.rotation.z = -reach * 0.42;
+  }
 
+  // Return the instant the extractor opens, once per confirmed manual-action shot.
+  private animateParts(frame: WeaponFrame): boolean {
     const bw = this.models[this.activeWeapon];
-    const r = reloading ? Math.max(0, Math.min(1, reloadPct / 100)) : 0;
-    let pumpBack = 0;
-    if (this.pumpTimer > 0) {
-      this.pumpTimer = Math.max(0, this.pumpTimer - dt);
-      if (this.pumpTimer < 0.42) {
-        const t = 1 - this.pumpTimer / 0.42;
-        pumpBack = Math.sin(t * Math.PI) * 0.095;
-      }
-    } else if (reloading && this.activeWeapon === 'shotgun' && r >= 0.73 && r <= 0.95) {
-      // Sync pump rack visually to the shotgun reload's studio Benelli Nova pump cycle!
-      const p = (r - 0.73) / 0.22;
-      pumpBack = Math.sin(p * Math.PI) * 0.095;
-    }
-    if (bw.pumpPart) {
-      bw.pumpPart.position.z = -0.33 + pumpBack;
-      this.leftArmGroup.position.z = bw.leftHandLocal.z + pumpBack;
-    }
+    const { shotAge, reload: r } = this.motion;
+    const left = this.leftArmGroup;
+    const right = this.rightArmGroup;
+    left.position.copy(bw.leftHandLocal);
+    right.position.copy(bw.rightHandLocal);
+    left.rotation.z = right.rotation.z = 0;
+    if (bw.magPart) this.reloadMagazine(bw.magPart, r);
     if (bw.slidePart) {
-      bw.slidePart.position.z = -0.095 + this.slideKick * 0.042;
+      const locked = frame.empty && (!frame.reloading || r < 0.78);
+      const slide = locked ? 1 - smoothstep(r, 0.73, 0.78) : 1 - smoothstep(shotAge, 0.016, 0.09);
+      bw.slidePart.position.z = -0.095 + slide * 0.042;
+    }
+
+    let travel = 0;
+    if (bw.pumpPart) {
+      // The support hand feeds the tube, then racks the fore-end at the pump cue.
+      const feed = stroke(r, 0, 0.10, 0.61, 0.73);
+      const press = Math.sin(r * Math.PI * 6) ** 2 * feed;
+      const cycle = frame.reloading ? (r - 0.73) / 0.22 : (shotAge - 0.22) / 0.42;
+      travel = stroke(cycle, 0, 0.37, 0.52, 1);
+      bw.pumpPart.position.z = -0.33 + travel * 0.095;
+      left.position.z += travel * 0.095 + feed * 0.196;
+      left.position.x -= feed * 0.024;
+      left.position.y += press * 0.036 - feed * 0.065;
+      left.rotation.z = -feed * 0.5;
     }
     if (bw.boltPart) {
-      let boltBack = 0;
-      let boltLift = 0;
-      if (this.boltTimer > 0) {
-        this.boltTimer = Math.max(0, this.boltTimer - dt);
-        if (this.boltTimer < 0.62) {
-          const p = 1 - this.boltTimer / 0.62;
-          boltLift = Math.sin(p * Math.PI) * 0.72;
-          boltBack = Math.sin(p * Math.PI) * 0.068;
-        }
-      } else if (reloading && this.activeWeapon === 'sniper' && r >= 0.60 && r <= 0.96) {
-        // Sync sniper bolt lift -> pull -> push -> lock cleanly to the studio Tikka T3 bolt cycle!
-        const p = (r - 0.60) / 0.36;
-        boltLift = Math.sin(p * Math.PI) * 0.72;
-        boltBack = Math.sin(p * Math.PI) * 0.068;
-      }
-      bw.boltPart.rotation.z = boltLift;
-      bw.boltPart.position.z = -0.04 + boltBack;
+      // Lift before pulling, hold the handle up until the bolt is back in battery.
+      const cycle = frame.reloading ? (r - 0.60) / 0.35 : (shotAge - 0.25) / 0.72;
+      const lift = stroke(cycle, 0, 0.15, 0.84, 1) * 0.82;
+      travel = stroke(cycle, 0.15, 0.42, 0.56, 0.84);
+      bw.boltPart.rotation.z = lift;
+      bw.boltPart.position.z = -0.04 + travel * 0.068;
+      const grip = stroke(cycle, -0.17, 0, 1, 1.14);
+      // Track the rotating handle knob in receiver space.
+      right.position.x = lerp(right.position.x, 0.052 * Math.cos(lift) + 0.012 * Math.sin(lift) + 0.016, grip);
+      right.position.y = lerp(right.position.y, 0.028 + 0.052 * Math.sin(lift) - 0.012 * Math.cos(lift), grip);
+      right.position.z = lerp(right.position.z, bw.boltPart.position.z + 0.038, grip);
+      right.rotation.z = (lift - 0.38) * grip;
     }
-    if (bw.magPart) {
-      let magDrop = 0;
-      if (reloading) {
-        // Choreograph smoothstep mag drop, pause, slide-in & lock directly to the studio reload tracks!
-        const ease = (u: number) => u * u * (3 - 2 * u);
-        const outStart = this.activeWeapon === 'sniper' ? 0.22 : 0.11;
-        const outEnd = this.activeWeapon === 'sniper' ? 0.34 : 0.25;
-        const inStart = this.activeWeapon === 'sniper' ? 0.44 : this.activeWeapon === 'pistol' ? 0.41 : 0.46;
-        const inEnd = this.activeWeapon === 'sniper' ? 0.56 : this.activeWeapon === 'pistol' ? 0.53 : 0.59;
-        if (r < outStart) magDrop = 0;
-        else if (r < outEnd) magDrop = ease((r - outStart) / (outEnd - outStart));
-        else if (r < inStart) magDrop = 1;
-        else if (r < inEnd) magDrop = 1 - ease((r - inStart) / (inEnd - inStart));
-        else magDrop = 0;
-      }
-      bw.magPart.position.y = -0.045 - magDrop * 0.115;
-    }
+    if (!this.pendingCase || travel < 0.65) return false;
+    this.pendingCase = false;
+    return true;
+  }
 
-    // Removing a light at scope entry changes the shader variant for the whole arena.
-    // Hide only the gun and arms, keeping the muzzle light present but dark.
-    this.gunVisuals.visible = !(this.activeWeapon === 'sniper' && this.adsBlend > 0.72 && !reloading);
+  update(dt: number, frame: WeaponFrame): boolean {
+    const m = this.motion;
+    m.update(dt, frame);
+    this.showWeapon(m.weapon);
+    const eject = this.animateParts(frame);
+    const pose = POSE[m.weapon];
+    const pistol = m.weapon === 'pistol';
+    // Keep the light in the scene even when the scope hides the meshes.
+    this.gunVisuals.visible = !m.scoped;
+    const life = 1 - smoothstep(m.shotAge, 0.012, m.weapon === 'sniper' ? 0.085 : 0.068);
+    this.flash.visible = !m.scoped && life > 0;
+    if (this.flash.visible) {
+      const strength = (1 - m.ads * 0.55) * (frame.reducedMotion ? 0.4 : 1);
+      const radius = pose.flash * (0.55 + 0.45 * life) * strength;
+      this.flash.scale.set(radius, radius, pose.flash * life);
+      this.flash.material.opacity = life * strength;
+    }
     if (this.muzzleLight) {
-      this.muzzleLight.intensity = this.gunVisuals.visible && this.muzzleFlashGroup.visible ? 3.8 : 0;
+      this.muzzleLight.intensity = this.flash.visible && !frame.reducedMotion
+        ? 1.55 * pose.flash * life * life * (1 - m.ads * 0.55) : 0;
     }
 
-    if (!reducedMotion && speed > 0.4 && !ads) {
-      this.bobTime += dt * (4.6 + speed * 0.9);
-    }
-    const bobX = reducedMotion || ads ? 0 : Math.sin(this.bobTime) * 0.009;
-    const bobY = reducedMotion || ads ? 0 : Math.abs(Math.cos(this.bobTime)) * 0.008;
-
-    const hipX = 0.24;
-    const hipY = this.activeWeapon === 'pistol' ? -0.185 : -0.19;
-    const hipZ = this.activeWeapon === 'pistol' ? -0.34 : -0.35;
-    const adsX = 0.0;
-    const adsY =
-      this.activeWeapon === 'carbine'
-        ? -0.090
-        : this.activeWeapon === 'smg'
-        ? -0.086
-        : this.activeWeapon === 'shotgun'
-        ? -0.085
-        : this.activeWeapon === 'sniper'
-        ? -0.088
-        : -0.066;
-    const adsZ =
-      this.activeWeapon === 'carbine'
-        ? -0.29
-        : this.activeWeapon === 'pistol' || this.activeWeapon === 'shotgun'
-        ? -0.26
-        : -0.22;
-
-    const x = THREE.MathUtils.lerp(hipX, adsX, this.adsBlend) + bobX;
-    const y = THREE.MathUtils.lerp(hipY, adsY, this.adsBlend) - bobY - this.reloadBlend * 0.12 - this.swapDip * 0.22;
-    const z = THREE.MathUtils.lerp(hipZ, adsZ, this.adsBlend) + this.recoilKick * 0.065;
-
-    this.gunAnchor.position.set(x, y, z);
-    if (this.fireStraightenTimer > 0) {
-      this.fireStraightenTimer = Math.max(0, this.fireStraightenTimer - dt);
-    }
-    const wantSprint = sprinting && !ads && !reloading && this.fireStraightenTimer <= 0;
-    this.sprintBlend = THREE.MathUtils.lerp(
-      this.sprintBlend,
-      wantSprint ? 1 : 0,
-      Math.min(1, dt * (wantSprint ? 10 : 18))
+    const hip = 1 - m.ads;
+    const motion = frame.reducedMotion ? 0.35 : 1;
+    const reload = stroke(m.reload, 0, 0.16, m.weapon === 'sniper' ? 0.86 : 0.75, 1);
+    const kick = m.kick * pose.kick;
+    const sprint = m.sprint * hip * motion;
+    // Roll the magwell into view. Keep fully raised sights on the aim ray:
+    // aim recoil already rotates the camera, so ADS kick travels straight back.
+    this.gunAnchor.position.set(
+      0.24 * hip + m.swayX - reload * 0.075 * motion,
+      lerp(pistol ? -0.185 : -0.19, -pose.sight, m.ads) + m.swayY + reload * (pistol ? 0.064 : 0.036) * motion - m.dip * 0.31,
+      lerp(pistol ? -0.34 : -0.35, -pose.depth, m.ads) + kick * (0.025 + hip * 0.04) - reload * (pistol ? 0.13 : 0.045)
     );
-    const sprintTilt = this.sprintBlend * 0.30;
-    const hipYaw = THREE.MathUtils.lerp(0.055, 0.0, this.adsBlend);
     this.gunAnchor.rotation.set(
-      this.recoilKick * 0.11 - this.reloadBlend * 0.28 - this.swapDip * 0.30,
-      hipYaw + sprintTilt * 0.9,
-      this.reloadBlend * 0.34 + this.recoilRoll + sprintTilt * 0.35
+      kick * hip * 0.11 + reload * 0.13 * motion - m.dip * 0.48,
+      0.055 * hip + sprint * 0.27 + reload * 0.16 * motion,
+      (m.weapon === 'shotgun' ? -0.64 : -0.46) * reload * motion + m.roll + m.lean + sprint * 0.105 - m.dip * 0.24 * motion
     );
+    return eject;
   }
 
   dispose(): void {
+    this.setPointLight(false);
     for (const g of this.geos) g.dispose();
     for (const m of this.mats) m.dispose();
   }

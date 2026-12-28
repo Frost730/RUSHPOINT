@@ -54,7 +54,7 @@ export interface CompiledMap {
   solidBoxes: AABB[];
   sightBoxes: AABB[];
   ramps: MapRamp[];
-  rampTris: Array<{ v0: [number, number, number]; v1: [number, number, number]; v2: [number, number, number] }>;
+  rampTris: Array<{ mat: MaterialTag; v0: [number, number, number]; v1: [number, number, number]; v2: [number, number, number] }>;
 }
 
 const compiledCache = new Map<string, CompiledMap>();
@@ -146,6 +146,7 @@ export function getCompiledMap(def: MapDefinition, teamSize: TeamSize): Compiled
     minX: def.bounds.minX - 6,
     maxX: def.bounds.maxX + 6,
     minY: -def.floorThickness,
+    mat: def.floorMat,
     maxY: 0,
     minZ: def.bounds.minZ - 6,
     maxZ: def.bounds.maxZ + 6,
@@ -154,7 +155,7 @@ export function getCompiledMap(def: MapDefinition, teamSize: TeamSize): Compiled
   const rampTris: CompiledMap['rampTris'] = [];
   for (const r of def.ramps) {
     if (r.blocksSight !== false) {
-      rampTris.push(...buildRampTriangles(r));
+      for (const tri of buildRampTriangles(r)) rampTris.push({ ...tri, mat: r.mat });
     }
   }
 
@@ -1077,9 +1078,19 @@ export function findWorldSurfaceNormal(
   dz: number,
   out: [number, number, number]
 ): boolean {
+  return findWorldSurface(map, px, py, pz, dx, dy, dz, out) !== null;
+}
+
+// Resolve the normal and finish together so a pellet only searches the map once.
+export function findWorldSurface(
+  map: CompiledMap,
+  px: number, py: number, pz: number,
+  dx: number, dy: number, dz: number,
+  out: [number, number, number]
+): MaterialTag | null {
   const margin = 0.09;
   let bestErr = 0.10;
-  let found = false;
+  let material: MaterialTag | null = null;
 
   for (let i = 0; i < map.sightBoxes.length; i++) {
     const b = map.sightBoxes[i];
@@ -1091,21 +1102,23 @@ export function findWorldSurfaceNormal(
       continue;
     }
 
+    const previous = bestErr;
     const dMinX = Math.abs(px - b.minX);
-    if (dx > -0.15 && dMinX < bestErr) { bestErr = dMinX; out[0] = -1; out[1] = 0; out[2] = 0; found = true; }
+    if (dx > -0.15 && dMinX < bestErr) { bestErr = dMinX; out[0] = -1; out[1] = 0; out[2] = 0; }
     const dMaxX = Math.abs(px - b.maxX);
-    if (dx < 0.15 && dMaxX < bestErr) { bestErr = dMaxX; out[0] = 1; out[1] = 0; out[2] = 0; found = true; }
+    if (dx < 0.15 && dMaxX < bestErr) { bestErr = dMaxX; out[0] = 1; out[1] = 0; out[2] = 0; }
     const dMinY = Math.abs(py - b.minY);
-    if (dy > -0.15 && dMinY < bestErr) { bestErr = dMinY; out[0] = 0; out[1] = -1; out[2] = 0; found = true; }
+    if (dy > -0.15 && dMinY < bestErr) { bestErr = dMinY; out[0] = 0; out[1] = -1; out[2] = 0; }
     const dMaxY = Math.abs(py - b.maxY);
-    if (dy < 0.15 && dMaxY < bestErr) { bestErr = dMaxY; out[0] = 0; out[1] = 1; out[2] = 0; found = true; }
+    if (dy < 0.15 && dMaxY < bestErr) { bestErr = dMaxY; out[0] = 0; out[1] = 1; out[2] = 0; }
     const dMinZ = Math.abs(pz - b.minZ);
-    if (dz > -0.15 && dMinZ < bestErr) { bestErr = dMinZ; out[0] = 0; out[1] = 0; out[2] = -1; found = true; }
+    if (dz > -0.15 && dMinZ < bestErr) { bestErr = dMinZ; out[0] = 0; out[1] = 0; out[2] = -1; }
     const dMaxZ = Math.abs(pz - b.maxZ);
-    if (dz < 0.15 && dMaxZ < bestErr) { bestErr = dMaxZ; out[0] = 0; out[1] = 0; out[2] = 1; found = true; }
+    if (dz < 0.15 && dMaxZ < bestErr) { bestErr = dMaxZ; out[0] = 0; out[1] = 0; out[2] = 1; }
+    if (bestErr < previous) material = b.mat ?? map.def.floorMat;
   }
 
-  if (found && bestErr <= 0.04) return true;
+  if (material && bestErr <= 0.04) return material;
 
   for (let i = 0; i < map.rampTris.length; i++) {
     const tri = map.rampTris[i];
@@ -1135,11 +1148,11 @@ export function findWorldSurfaceNormal(
     if (planeDist < bestErr) {
       bestErr = planeDist;
       out[0] = nx; out[1] = ny; out[2] = nz;
-      found = true;
+      material = tri.mat;
     }
   }
 
-  return found;
+  return material;
 }
 
 const ffaSpawnCache = new Map<string, SpawnPoint[]>();

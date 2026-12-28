@@ -146,14 +146,12 @@ async function main() {
 
     // Open the actual LAN invite link on phone!
     await phone.goto(inviteLink, { waitUntil: 'networkidle' });
-    await sleep(600);
+    // The WebGL warmup can outlast network idle on a fresh mobile context.
+    await phone.waitForSelector('#input-room-code', { timeout: 10000 });
 
     // Confirm room code was prefilled by invite link!
-    const prefilledCode = await phone.evaluate(() => {
-      const el = document.getElementById('input-room-code') as HTMLInputElement | null;
-      return el ? el.value : null;
-    });
-    console.log('Phone prefilledCode (via evaluate):', prefilledCode);
+    const prefilledCode = await phone.locator('#input-room-code').inputValue();
+    console.log('Phone prefilledCode:', prefilledCode);
     if (prefilledCode !== roomCode) {
       throw new Error(`Expected invite link to prefill ${roomCode}, got ${prefilledCode}`);
     }
@@ -174,6 +172,14 @@ async function main() {
     await desktop.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 });
     await phone.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 });
     await sleep(3900);
+
+    await desktop.waitForSelector('#hud-goal');
+    if (await desktop.textContent('#hud-goal') !== 'First to 10') throw new Error('Incorrect 1v1 target');
+    await desktop.keyboard.down('Tab');
+    await desktop.waitForSelector('#scoreboard-overlay .own-row');
+    if (await desktop.locator('#scoreboard-overlay tbody tr').count() !== 2) throw new Error('Missing duel player');
+    await desktop.keyboard.up('Tab');
+    await desktop.waitForSelector('#scoreboard-overlay', { state: 'hidden' });
 
     await desktop.screenshot({ path: path.join(outDir, 'desktop-match.png') });
     await phone.screenshot({ path: path.join(outDir, 'phone-match.png') });
@@ -240,7 +246,7 @@ async function main() {
     const phonePlayer = Array.from(room.players.values()).find((p) => p.name === 'PhoneGuest')!;
     const beforeX = phonePlayer.move.x;
     const beforeZ = phonePlayer.move.z;
-    const beforeAmmo = phonePlayer.ammo[0];
+    const beforeShotSeq = phonePlayer.shotSeq;
     const beforeYaw = phonePlayer.yaw;
 
     const cdp = await phoneCtx.newCDPSession(phone);
@@ -248,6 +254,25 @@ async function main() {
     const fireRect = await phone.locator('#touch-fire-right').boundingBox();
     const fx = fireRect!.x + fireRect!.width / 2;
     const fy = fireRect!.y + fireRect!.height / 2;
+
+    // A fire press must leave the client inside pointerdown, even with the
+    // renderer capped. Count action packets before the next animation frame.
+    const fireProbe = await phone.evaluateHandle(() => {
+      const original = WebSocket.prototype.send;
+      let sent = 0;
+      let atPress = 0;
+      WebSocket.prototype.send = function(data) {
+        if (typeof data === 'string' && JSON.parse(data).actionOnly) sent++;
+        original.call(this, data);
+      };
+      document.getElementById('touch-fire-right')!.addEventListener('pointerdown', () => {
+        atPress = sent;
+      }, { once: true });
+      return () => {
+        WebSocket.prototype.send = original;
+        return { atPress, sent };
+      };
+    });
 
     await cdp.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
@@ -273,8 +298,16 @@ async function main() {
     });
     await sleep(200);
 
+    const fireCounts = await fireProbe.evaluate(stop => stop());
+    await fireProbe.dispose();
+    if (fireCounts.atPress !== 1 || fireCounts.sent !== 1) {
+      throw new Error(`Expected one immediate fire action, got ${JSON.stringify(fireCounts)}`);
+    }
+
     const movedDist = Math.hypot(phonePlayer.move.x - beforeX, phonePlayer.move.z - beforeZ);
-    const ammoUsed = beforeAmmo - phonePlayer.ammo[0];
+    // A long drag can empty the magazine and finish an automatic reload on slow renderers.
+    // The server increments shotSeq once per round fired, including across reloads.
+    const ammoUsed = phonePlayer.shotSeq - beforeShotSeq;
     const yawChanged = Math.abs(phonePlayer.yaw - beforeYaw);
     console.log(`Multi-touch result -> movedDist=${movedDist.toFixed(2)}m, ammoUsed=${ammoUsed}, yawDelta=${yawChanged.toFixed(3)}rad`);
     if (movedDist < 0.8) throw new Error(`Expected simultaneous touch movement, got ${movedDist.toFixed(2)}m`);
@@ -320,6 +353,17 @@ async function main() {
     });
     room.tick(1 / 30);
     await desktop.waitForSelector('text=VICTORY', { timeout: 5000 });
+    await phone.waitForSelector('.result-title .lost', { timeout: 5000 });
+    // A relative URL in a CSS variable can resolve under the bundled stylesheet's /assets/ path.
+    const resultBackground = await desktop.locator('.result-header').evaluate(el => getComputedStyle(el).backgroundImage);
+    if (!resultBackground.includes(`${hostUrl}/map-previews/${room.mapId}.jpg`)) {
+      throw new Error(`Incorrect results map preview: ${resultBackground}`);
+    }
+    if (await phone.locator('.result-stats .own-row .board-player span').textContent() !== phonePlayer.name) {
+      throw new Error('Results highlighted the wrong player');
+    }
+    const confirmed = await desktop.locator('#hud-kill-confirm span').textContent();
+    if (confirmed !== phonePlayer.name) throw new Error('Final elimination identified the wrong player');
     await sleep(350);
 
     const hasResult = await desktop.locator('text=VICTORY').count();
