@@ -33,7 +33,7 @@ test('batching preserves animated weapon parts and tracks every live mesh for di
   const assets = new PlayerAssets();
   const joints = {
     carbine: ['magPart'], smg: ['magPart'], shotgun: ['pumpPart'],
-    sniper: ['boltPart', 'magPart'], pistol: ['slidePart'],
+    sniper: ['boltPart', 'magPart'], pistol: ['slidePart', 'magPart'],
   } as const;
   for (const id of Object.keys(joints) as (keyof typeof joints)[]) {
     const weapon = buildDetailedWeapon(id, assets.weapons.mats);
@@ -57,20 +57,28 @@ test('scoping hides the gun and flash without removing the point light from the 
   const light = view.root.getObjectByProperty('isPointLight', true) as THREE.PointLight;
   assert.ok(light);
   view.setWeapon('sniper');
-  for (let i = 0; i < 60; i++) view.update(1 / 60, 0, true, false, false, false);
+  const frame = {
+    ads: true, reloading: false, reloadPct: 0, empty: false, sprinting: false,
+    reducedMotion: false, groundSpeed: 0, strafeSpeed: 0, yaw: 0, pitch: 0,
+  };
+  for (let i = 0; i < 60; i++) view.update(1 / 60, frame);
   view.triggerFire();
-  view.update(1 / 60, 0, true, false, false, false);
+  view.update(1 / 60, frame);
   const visible = new Set<THREE.Object3D>();
   view.root.traverseVisible(node => visible.add(node));
   assert.ok(visible.has(light));
   assert.equal(light.intensity, 0);
   assert.ok(![...visible].some(node => node instanceof THREE.Mesh));
 
-  for (let i = 0; i < 60; i++) view.update(1 / 60, 0, false, false, false, false);
+  frame.ads = false;
+  view.update(1 / 60, frame);
+  assert.equal(view.scoped, true, 'Scope stays visible while the gun is hidden on exit');
+  for (let i = 0; i < 60; i++) view.update(1 / 60, frame);
+  assert.equal(view.scoped, false);
   view.triggerFire();
-  view.update(1 / 60, 0, false, false, false, false);
+  view.update(1 / 60, frame);
   assert.ok(light.intensity > 0);
-  for (let i = 0; i < 10; i++) view.update(1 / 60, 0, false, false, false, false);
+  for (let i = 0; i < 10; i++) view.update(1 / 60, frame);
   assert.equal(light.intensity, 0);
   view.dispose();
   assets.dispose();

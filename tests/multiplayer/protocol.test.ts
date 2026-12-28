@@ -609,10 +609,12 @@ describe('Production multiplayer protocol tests', () => {
       allyP.spawnProtectTimer = 1.5;
       const preHits = shooterP.hits;
       shooterC.hitConfirms = 0;
+      // Send one press edge per assertion. Holding automatic fire across the
+      // wait can queue another shield event before we remove the protection.
       const shieldShotWait = host.waitFor((m) => m.t === 'shots' && m.ev.some((e) => e.sid === shooterP.id)) as Promise<Extract<ServerMessage, { t: 'shots' }>>;
       shooterC.send({
         v: PROTOCOL_VERSION, t: 'input', seq: ++shooterC.seq, mx: 0, mz: 0,
-        yaw: -Math.PI / 2, pitch: -0.05, flags: INPUT_FIRE,
+        yaw: -Math.PI / 2, pitch: -0.05, flags: 0,
         jEdge: 0, rEdge: 0, fEdge: ++shooterC.fEdge, slot: 0, rTick: room.tickCount,
       });
       const shieldShot = await shieldShotWait;
@@ -632,7 +634,7 @@ describe('Production multiplayer protocol tests', () => {
       const tkFeedWait = host.waitFor((m) => m.t === 'kill_feed') as Promise<Extract<ServerMessage, { t: 'kill_feed' }>>;
       shooterC.send({
         v: PROTOCOL_VERSION, t: 'input', seq: ++shooterC.seq, mx: 0, mz: 0,
-        yaw: -Math.PI / 2, pitch: -0.05, flags: INPUT_FIRE,
+        yaw: -Math.PI / 2, pitch: -0.05, flags: 0,
         jEdge: 0, rEdge: 0, fEdge: ++shooterC.fEdge, slot: 0, rTick: room.tickCount,
       });
       const [bodyShot, tkMsg] = await Promise.all([bodyShotWait, tkFeedWait]);

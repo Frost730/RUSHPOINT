@@ -87,6 +87,7 @@ async function main() {
     await setRange(desk, 'set-op', '0.65');
     await desk.check('#set-left-fire');
     await desk.check('#set-reduced');
+    await desk.uncheck('#set-ambience');
     await desk.check('#set-perf');
     await desk.click('#btn-close-settings');
 
@@ -107,6 +108,7 @@ async function main() {
     assert.equal(stored.touchOpacity, 0.65);
     assert.equal(stored.leftFireButton, true);
     assert.equal(stored.reducedMotion, true);
+    assert.equal(stored.mapAmbience, false);
     assert.equal(stored.showPerf, true);
     console.log('Settings persistence & renderScale verified OK!');
 
@@ -117,6 +119,7 @@ async function main() {
     await sleep(150);
     const resetStored = await desk.evaluate(() => JSON.parse(localStorage.getItem('rushpoint_settings_v1') || '{}'));
     assert.equal(resetStored.fov, 82);
+    assert.equal(resetStored.mapAmbience, true);
     assert.equal(resetStored.frameLimit, 0);
     assert.equal(resetStored.adaptiveResolution, false);
     assert.equal(resetStored.leftFireButton, false);

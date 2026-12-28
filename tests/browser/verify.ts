@@ -190,6 +190,14 @@ async function main() {
     await phone.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 });
     await sleep(3900);
 
+    await desktop.waitForSelector('#hud-goal');
+    if (await desktop.textContent('#hud-goal') !== 'First to 10') throw new Error('Incorrect 1v1 target');
+    await desktop.keyboard.down('Tab');
+    await desktop.waitForSelector('#scoreboard-overlay .own-row');
+    if (await desktop.locator('#scoreboard-overlay tbody tr').count() !== 2) throw new Error('Missing duel player');
+    await desktop.keyboard.up('Tab');
+    await desktop.waitForSelector('#scoreboard-overlay', { state: 'hidden' });
+
     await desktop.screenshot({ path: path.join(outDir, 'desktop-match.png') });
     await phone.screenshot({ path: path.join(outDir, 'phone-match.png') });
 
@@ -264,6 +272,25 @@ async function main() {
     const fx = fireRect!.x + fireRect!.width / 2;
     const fy = fireRect!.y + fireRect!.height / 2;
 
+    // A fire press must leave the client inside pointerdown, even with the
+    // renderer capped. Count action packets before the next animation frame.
+    const fireProbe = await phone.evaluateHandle(() => {
+      const original = WebSocket.prototype.send;
+      let sent = 0;
+      let atPress = 0;
+      WebSocket.prototype.send = function(data) {
+        if (typeof data === 'string' && JSON.parse(data).actionOnly) sent++;
+        original.call(this, data);
+      };
+      document.getElementById('touch-fire-right')!.addEventListener('pointerdown', () => {
+        atPress = sent;
+      }, { once: true });
+      return () => {
+        WebSocket.prototype.send = original;
+        return { atPress, sent };
+      };
+    });
+
     await cdp.send('Input.dispatchTouchEvent', {
       type: 'touchStart',
       touchPoints: [
@@ -287,6 +314,12 @@ async function main() {
       touchPoints: [],
     });
     await sleep(200);
+
+    const fireCounts = await fireProbe.evaluate(stop => stop());
+    await fireProbe.dispose();
+    if (fireCounts.atPress !== 1 || fireCounts.sent !== 1) {
+      throw new Error(`Expected one immediate fire action, got ${JSON.stringify(fireCounts)}`);
+    }
 
     const movedDist = Math.hypot(phonePlayer.move.x - beforeX, phonePlayer.move.z - beforeZ);
     const ammoUsed = beforeAmmo - phonePlayer.ammo[0];
@@ -335,6 +368,12 @@ async function main() {
     });
     room.tick(1 / 30);
     await desktop.waitForSelector('text=VICTORY', { timeout: 5000 });
+    await phone.waitForSelector('.result-title .lost', { timeout: 5000 });
+    if (await phone.locator('.result-stats .own-row .board-player span').textContent() !== phonePlayer.name) {
+      throw new Error('Results highlighted the wrong player');
+    }
+    const confirmed = await desktop.locator('#hud-kill-confirm span').textContent();
+    if (confirmed !== phonePlayer.name) throw new Error('Final elimination identified the wrong player');
     await sleep(350);
 
     const hasResult = await desktop.locator('text=VICTORY').count();

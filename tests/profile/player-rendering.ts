@@ -56,7 +56,12 @@ try {
       function lineup(distance: number) {
         actors.forEach((actor, i) => {
           actor.group.position.set((i - 3) * 1.06, 0, -distance);
-          actor.update(1 / 60, 0, 0.025, true, false, true, false, false, false, weapons[i], true, 0, distance ** 2);
+          actor.update(1 / 60, {
+            speed: 0, dx: 0, dz: 0, step: 0, pitch: 0.025, alive: true, crouching: false,
+            grounded: true, sprinting: false, protected: false, reloading: false, firing: false,
+            weaponId: weapons[i], markerVisible: true, shadowOffsetY: 0, reducedMotion: false,
+            viewDistanceSq: distance ** 2,
+          });
         });
         return draw();
       }
@@ -65,6 +70,33 @@ try {
       const stillFar = lineup(15);
       const restored = lineup(4);
       const stillNear = lineup(15);
+      const actor = actors[0];
+      const standing = {
+        speed: 0, dx: 0, dz: 0, step: 0, pitch: 0, alive: true, crouching: false,
+        grounded: true, sprinting: false, protected: false, reloading: false, firing: false,
+        weaponId: 'carbine' as const, markerVisible: true, shadowOffsetY: 0,
+        reducedMotion: false, viewDistanceSq: 0,
+      };
+      actor.group.rotation.y = 0;
+      for (let i = 0; i < 20; i++) {
+        actor.update(1 / 60, { ...standing, dx: 0.1, speed: 6, step: 0.5 });
+      }
+      const strafing = actor.leftLeg.rotation.z > 0.2 && actor.rightLeg.rotation.z < -0.2;
+      const falls = [];
+      for (const yaw of [0, Math.PI / 2, -Math.PI / 3]) {
+        for (const [x, z] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          actor.group.rotation.y = yaw;
+          actor.setFallDirection(x, z);
+          actor.update(1 / 60, standing);
+          const dead = { ...standing, alive: false, shadowOffsetY: -1 };
+          for (let i = 0; i < 40; i++) actor.update(1 / 60, dead);
+          const up = new T.Vector3(0, 1, 0).applyQuaternion(actor.bodyRoot.quaternion).applyQuaternion(actor.group.quaternion);
+          const fallen = up.x * x + up.z * z > 0.99 && !actor.marker.visible && actor.bodyRoot.position.y < -0.7;
+          actor.update(1 / 60, standing);
+          falls.push(fallen && actor.bodyRoot.quaternion.w === 1 && actor.bodyRoot.position.lengthSq() === 0 &&
+            actor.marker.visible && actor.leftLeg.rotation.z === 0);
+        }
+      }
       for (const actor of actors) {
         scene.remove(actor.group);
         actor.dispose();
@@ -81,10 +113,11 @@ try {
       draw();
       const remaining = { ...renderer.info.memory };
       renderer.dispose();
-      return { near, far, stillFar, restored, stillNear, first, remaining };
+      return { near, far, stillFar, restored, stillNear, first, remaining, falls, strafing };
     });
     console.table({ near: data.near, far: data.far });
     console.table(data.first);
+    assert.ok(data.strafing && data.falls.every(Boolean), 'Remote locomotion, fall direction or respawn pose regressed');
     assert.ok(data.near.calls <= 110 && data.near.triangles > 8000, 'Close-up detail or batching changed');
     assert.ok(data.far.triangles > 0 && data.far.triangles < data.near.triangles * 0.6);
     assert.ok(data.far.calls <= data.near.calls);

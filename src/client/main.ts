@@ -6,7 +6,7 @@ import '@fontsource/ibm-plex-sans/500.css';
 import '@fontsource/ibm-plex-sans/600.css';
 import './styles.css';
 
-import { ACTIVE_PING_INTERVAL_MS, FFA_COLORS, getPlayerAccentColor, PING_INTERVAL_MS, PROTOCOL_VERSION } from '../shared/constants.js';
+import { ACTIVE_PING_INTERVAL_MS, FFA_COLORS, PING_INTERVAL_MS, PROTOCOL_VERSION } from '../shared/constants.js';
 import { MAP_LIST, MAPS } from '../shared/maps/index.js';
 import type {
   GameMode,
@@ -22,6 +22,9 @@ import type {
 } from '../shared/types.js';
 import { normalizeRoomCode, sanitizeNickname } from '../shared/validation.js';
 import { PRIMARY_WEAPONS, WEAPONS } from '../shared/weapons.js';
+import { CombatHud, friendlyHit } from './combatHud.js';
+import { controlButton, RoundHud } from './roundHud.js';
+import { escapeHtml, liveBoard, matchGoal, modeLabel, resultScreen } from './matchUi.js';
 import { GameEngine, type HudFrameData } from './engine.js';
 import { FRAME_LIMITS, parseFrameLimit, powerMode, type PowerMode } from './framePacing.js';
 import { preloadMapTextures } from './materials.js';
@@ -48,11 +51,6 @@ import {
 } from './settings.js';
 
 type Screen = 'menu' | 'lobby' | 'playing' | 'result';
-
-interface KillFeedEntry {
-  html: string;
-  expiresAt: number;
-}
 
 class RushpointApp {
   private uiRoot: HTMLElement;
@@ -107,7 +105,9 @@ class RushpointApp {
   private editorSnap = true;
   private showModePopover = false;
   private showScoreboard = false;
-  private lastScoreboardPingPatch = 0;
+  private nextBoardUpdate = 0;
+  private boardMarkup = '';
+  private boardScores: readonly number[] | null = null;
   private showPauseMenu = false;
 
   private selfId = 0;
@@ -122,11 +122,8 @@ class RushpointApp {
   private toastMsg = '';
   private toastKind: 'info' | 'error' | 'ok' = 'info';
   private toastTimer = 0;
-  private killFeed: KillFeedEntry[] = [];
-  private hitMarkerTimer = 0;
-  private damageFlashTimer = 0;
-  private damageDirAngle = 0;
-  private damageDirTimer = 0;
+  private roundHud!: RoundHud;
+  private combat!: CombatHud;
   private lastSelfHp = 100;
   private lastHudAlive = false;
   private lastHudPrimary: WeaponId | null = null;
@@ -135,13 +132,7 @@ class RushpointApp {
   private menuBusy = false;
   private readonly bootStartedAt = performance.now();
   private bootSplashDismissed = false;
-  // Dirty-checking cache avoids rebuilding HUD DOM every animation frame
-  private hudCache = {
-    scoreC: '', scoreA: '', scoreCLbl: '', scoreALbl: '',
-    scoreCCol: '', scoreACol: '', clock: '', perf: '',
-    hp: '', wep: '', ammo: '', maxAmmo: '', reloadPct: -1,
-    killFeedHtml: '', bannerHtml: '',
-  };
+  private lastPerf = '';
 
   // Persistent DOM containers updated smoothly without full re-render during gameplay
   private hudLayer!: HTMLElement;
@@ -155,26 +146,9 @@ class RushpointApp {
   private settingsOverlay!: HTMLElement;
   private hudEditorOverlay!: HTMLElement;
   private hudRefs: {
-    scoreCLabel: HTMLElement;
-    scoreC: HTMLElement;
-    scoreA: HTMLElement;
-    scoreALabel: HTMLElement;
-    clock: HTMLElement;
     perf: HTMLElement;
-    hpNum: HTMLElement;
-    hpFill: HTMLElement;
-    wepName: HTMLElement;
-    ammoNum: HTMLElement;
-    ammoMax: HTMLElement;
-    reloadBar: HTMLElement;
-    reloadFill: HTMLElement;
     crosshair: HTMLElement;
     sniperScope: HTMLElement;
-    hitMarker: HTMLElement;
-    dmgVig: HTMLElement;
-    dmgDir: HTMLElement;
-    killFeed: HTMLElement;
-    centerBanner: HTMLElement;
     resumeHint: HTMLElement;
     fireLeftBtn: HTMLElement;
     fireRightBtn: HTMLElement;
@@ -208,7 +182,7 @@ class RushpointApp {
         }
       },
       onMessage: (msg) => this.handleServerMessage(msg),
-      onRtt: (rtt) => this.patchLivePingCells(rtt),
+      onRtt: (rtt) => this.patchLobbyPing(rtt),
     });
 
     this.buildStaticShell();
@@ -333,21 +307,25 @@ class RushpointApp {
       <div id="overlay-container"></div>
 
       <div class="hud-layer hidden" id="hud-layer">
-        <div class="hud-top-bar">
-          <div class="hud-score cyan"><span id="hud-score-c-lbl">▲</span><span id="hud-score-c">0</span></div>
-          <div class="hud-clock" id="hud-clock">6:00</div>
-          <div class="hud-score amber"><span id="hud-score-a">0</span><span id="hud-score-a-lbl">◆</span></div>
+        <div class="hud-top-bar" id="hud-top-bar">
+          <div class="hud-score cyan"><span id="hud-score-c-lbl">▲</span><b id="hud-score-c">0</b></div>
+          <div class="hud-time"><b id="hud-clock">6:00</b><span id="hud-goal"></span></div>
+          <div class="hud-score amber"><b id="hud-score-a">0</b><span id="hud-score-a-lbl">◆</span></div>
         </div>
-        <div class="hud-perf hidden" id="hud-perf">60 FPS · 0 ms</div>
+        <div class="hud-perf hidden" id="hud-perf"></div>
         <div class="hud-killfeed" id="hud-killfeed"></div>
-        <div class="hud-hp">
-          <div class="hud-hp-num" id="hud-hp-num">100</div>
-          <div class="hud-hp-bar"><div class="hud-hp-fill" id="hud-hp-fill" style="width:100%"></div></div>
+        <div class="hud-hp" id="hud-hp" aria-label="Health">
+          <div class="vital"><i aria-hidden="true"></i><b id="hud-hp-num">100</b><span>HP</span></div>
+          <div class="hud-hp-bar"><div id="hud-hp-fill"></div></div>
+          <strong id="hud-shield" hidden>Shield</strong>
         </div>
-        <div class="hud-ammo">
-          <div class="hud-wep-name" id="hud-wep-name">CARBINE</div>
-          <div class="hud-ammo-num"><span id="hud-ammo-num">30</span> <span class="hud-ammo-max" id="hud-ammo-max">/ 30</span></div>
-          <div class="hud-reload-bar hidden" id="hud-reload-bar"><div class="hud-reload-fill" id="hud-reload-fill" style="width:0%"></div></div>
+        <div class="hud-ammo" id="hud-ammo" aria-label="Ammunition">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 17V8l2.5-5L7 8v9zm7.5 0V8L12 3l2.5 5v9zm7.5 0V8l2.5-5L22 8v9zM2 19h5v2H2zm7.5 0h5v2h-5zm7.5 0h5v2h-5z"/>
+          </svg>
+          <div class="hud-wep-name" id="hud-wep-name"></div>
+          <div class="hud-ammo-num"><b id="hud-ammo-num"></b> <span id="hud-ammo-max"></span></div>
+          <div class="hud-reload-bar hidden" id="hud-reload-bar"><div id="hud-reload-fill"></div></div>
         </div>
         <div class="sniper-scope hidden" id="hud-sniper-scope">
           <div class="scope-ring">
@@ -364,10 +342,10 @@ class RushpointApp {
           <span class="ch-tick ch-right"></span>
           <span class="ch-tick ch-dot"></span>
         </div>
-        <div class="hit-marker" id="hud-hit-marker"></div>
-        <div class="damage-vignette" id="hud-dmg-vig"></div>
-        <div class="damage-dir" id="hud-dmg-dir"><div class="damage-dir-arrow"></div></div>
-        <div class="center-banner" id="hud-center-banner"></div>
+        <div id="hud-combat"></div>
+        <div class="center-banner" id="hud-center-banner" hidden>
+          <span id="hud-banner-title"></span><b id="hud-banner-count"></b><span id="hud-banner-detail"></span>
+        </div>
         <div class="resume-hint hidden" id="hud-resume-hint">Click arena to lock mouse · Drag to look · Esc for menu</div>
       </div>
 
@@ -376,15 +354,9 @@ class RushpointApp {
           <div class="joy-base" id="joy-base"><div class="joy-knob" id="joy-knob"></div></div>
         </div>
         <div class="touch-look-zone" id="touch-look-zone"></div>
-        <button class="touch-btn touch-fire-right" id="touch-fire-right" type="button">FIRE</button>
-        <button class="touch-btn touch-fire-left hidden" id="touch-fire-left" type="button">FIRE</button>
-        <button class="touch-btn touch-aim" id="touch-aim" type="button">AIM</button>
-        <button class="touch-btn touch-jump" id="touch-jump" type="button">JMP</button>
-        <button class="touch-btn touch-reload" id="touch-reload" type="button">RLD</button>
-        <button class="touch-btn touch-crouch" id="touch-crouch" type="button">CRCH</button>
-        <button class="touch-btn touch-swap" id="touch-swap" type="button">SWP</button>
-        <button class="touch-btn touch-score" id="touch-score" type="button">TAB</button>
-        <button class="touch-btn touch-menu" id="touch-menu" type="button">☰</button>
+        ${controlButton('fire-right')}${controlButton('fire-left')}
+        ${controlButton('aim')}${controlButton('jump')}${controlButton('reload')}
+        ${controlButton('crouch')}${controlButton('swap')}${controlButton('score')}${controlButton('menu')}
       </div>
 
       <div class="rotate-hint">Rotate phone to landscape for best two-thumb controls</div>
@@ -405,27 +377,12 @@ class RushpointApp {
     this.settingsOverlay = document.getElementById('settings-overlay')!;
     this.hudEditorOverlay = document.getElementById('hud-editor-overlay')!;
 
+    this.combat = new CombatHud(document.getElementById('hud-combat')!);
+    this.roundHud = new RoundHud();
     this.hudRefs = {
-      scoreCLabel: document.getElementById('hud-score-c-lbl')!,
-      scoreC: document.getElementById('hud-score-c')!,
-      scoreA: document.getElementById('hud-score-a')!,
-      scoreALabel: document.getElementById('hud-score-a-lbl')!,
-      clock: document.getElementById('hud-clock')!,
       perf: document.getElementById('hud-perf')!,
-      hpNum: document.getElementById('hud-hp-num')!,
-      hpFill: document.getElementById('hud-hp-fill')!,
-      wepName: document.getElementById('hud-wep-name')!,
-      ammoNum: document.getElementById('hud-ammo-num')!,
-      ammoMax: document.getElementById('hud-ammo-max')!,
-      reloadBar: document.getElementById('hud-reload-bar')!,
-      reloadFill: document.getElementById('hud-reload-fill')!,
       crosshair: document.getElementById('hud-crosshair')!,
       sniperScope: document.getElementById('hud-sniper-scope')!,
-      hitMarker: document.getElementById('hud-hit-marker')!,
-      dmgVig: document.getElementById('hud-dmg-vig')!,
-      dmgDir: document.getElementById('hud-dmg-dir')!,
-      killFeed: document.getElementById('hud-killfeed')!,
-      centerBanner: document.getElementById('hud-center-banner')!,
       resumeHint: document.getElementById('hud-resume-hint')!,
       fireLeftBtn: document.getElementById('touch-fire-left')!,
       fireRightBtn: document.getElementById('touch-fire-right')!,
@@ -580,6 +537,7 @@ class RushpointApp {
       this.room !== null &&
       (this.room.phase === 'playing' || this.room.phase === 'sudden_death' || this.room.phase === 'countdown');
     this.engine?.setControlsEnabled(enableControls, touch);
+    this.engine?.audio.setAmbience(enableControls && this.settings.mapAmbience ? this.room!.mapId : null);
     if (this.nativeHost) {
       this.gyroEligible = this.gyroAvailable && enableControls && touch && this.settings.gyroMode !== 'off';
       if (!this.gyroEligible) this.requestGyro(false);
@@ -743,6 +701,7 @@ class RushpointApp {
           mode: msg.mode,
           nickname: this.settings.nickname,
         });
+        this.resetMatchHud();
         this.engine?.resetInputStream();
         this.engine?.syncRoomState(msg.room, this.selfId);
         // Strip ?room= query param after joining cleanly
@@ -778,7 +737,6 @@ class RushpointApp {
         ) {
           this.screen = 'playing';
           if (prevPhase === 'lobby' || prevPhase === 'loading') {
-            this.killFeed = [];
             if (!this.isTouchActive()) {
               this.engine?.input.requestPointerLock();
             }
@@ -793,6 +751,7 @@ class RushpointApp {
       }
 
       case 'match_loading': {
+        this.resetMatchHud();
         this.engine?.audio.setMenuMusicActive(false);
         this.engine?.onMatchLoading(msg.matchId, msg.mode, msg.mapId, msg.teamSize);
         return;
@@ -829,32 +788,16 @@ class RushpointApp {
       }
 
       case 'hit_confirm': {
-        this.hitMarkerTimer = 0.16;
-        if (this.hudRefs) {
-          this.hudRefs.hitMarker.className = `hit-marker show${msg.hs ? ' hs' : ''}${msg.kill ? ' kill' : ''}`;
-        }
-        this.engine?.audio.playHitConfirm(msg.hs, msg.kill);
+        const friendly = friendlyHit(this.room, this.selfId, msg.tid);
+        this.combat.hit(msg, friendly, this.settings.reducedMotion);
+        if (!friendly) this.engine?.audio.playHitConfirm(msg.hs, msg.kill);
         return;
       }
 
       case 'took_damage': {
-        this.damageFlashTimer = 0.25;
-        let pan = 0;
-        // Directional damage arc & stereo pan relative to player camera yaw
-        if (this.engine) {
-          const sx = msg.fx / 100 - this.engine.camera.position.x;
-          const sz = msg.fz / 100 - this.engine.camera.position.z;
-          const dist = Math.hypot(sx, sz);
-          const worldAngle = Math.atan2(-sx, -sz);
-          const rel = worldAngle - this.engine.input.yaw;
-          this.damageDirAngle = (-rel * 180) / Math.PI;
-          this.damageDirTimer = 0.7;
-          if (dist > 0.1) {
-            const rightX = Math.cos(this.engine.input.yaw);
-            const rightZ = -Math.sin(this.engine.input.yaw);
-            pan = ((sx * rightX + sz * rightZ) / dist) * 0.5;
-          }
-        }
+        if (!this.engine) return;
+        const { x, z } = this.engine.camera.position;
+        const pan = this.combat.damage(msg, x, z, this.engine.input.yaw, this.settings.reducedMotion);
         const fatal = msg.dmg >= this.lastSelfHp && this.lastSelfHp > 0;
         this.engine?.audio.playDamage({
           headshot: msg.hs,
@@ -866,22 +809,9 @@ class RushpointApp {
       }
 
       case 'kill_feed': {
-        const isFfa = this.room?.mode === 'ffa';
-        const aInfo = this.room?.players.find((pl) => pl.id === msg.aid);
-        const vInfo = this.room?.players.find((pl) => pl.id === msg.vid);
-        const aCol = isFfa
-          ? getPlayerAccentColor('ffa', msg.aTeam, aInfo?.colorIndex ?? msg.aid)
-          : (msg.aTeam === 0 ? 'var(--cyan)' : 'var(--amber)');
-        const vCol = isFfa
-          ? getPlayerAccentColor('ffa', msg.vTeam, vInfo?.colorIndex ?? msg.vid)
-          : (msg.vTeam === 0 ? 'var(--cyan)' : 'var(--amber)');
-        const hs = msg.hs ? ' <span style="color:var(--orange)">HS</span>' : '';
-        const tk = msg.tk ? ' <span style="color:var(--danger)">TK</span>' : '';
-        this.killFeed.unshift({
-          html: `<span style="color:${aCol}">${escapeHtml(msg.aName)}</span> <span style="opacity:.65">[${WEAPONS[msg.w].shortName}${hs}${tk}]</span> <span style="color:${vCol}">${escapeHtml(msg.vName)}</span>`,
-          expiresAt: performance.now() + 5500,
-        });
-        if (this.killFeed.length > 4) this.killFeed.pop();
+        this.engine?.onElimination(msg.aid, msg.vid);
+        if (msg.aid === this.selfId) this.combat.kill(msg);
+        this.roundHud.kill(msg, this.room, this.selfId);
         return;
       }
 
@@ -1957,100 +1887,7 @@ class RushpointApp {
 
   private renderResult(res: MatchResultPayload): void {
     const isOwner = this.room?.ownerId === this.selfId;
-    const isFfa = res.mode === 'ffa';
-    const heading =
-      res.winner === 'draw'
-        ? 'DRAW MATCH'
-        : isFfa
-        ? `★ ${escapeHtml(res.winnerName ?? res.rows[0]?.name ?? 'WINNER')} WINS`
-        : res.winner === 0
-        ? '▲ CYAN VICTORY'
-        : '◆ AMBER VICTORY';
-    const winInfo = res.winnerPlayerId !== undefined
-      ? this.room?.players.find((pl) => pl.id === res.winnerPlayerId)
-      : undefined;
-    const headingColor =
-      res.winner === 'draw'
-        ? 'var(--ivory)'
-        : isFfa
-        ? getPlayerAccentColor('ffa', 0, winInfo?.colorIndex ?? 0)
-        : res.winner === 0
-        ? 'var(--cyan)'
-        : 'var(--amber)';
-    const reasonText: Record<MatchResultPayload['reason'], string> = {
-      score: 'Target eliminations reached',
-      time: 'Highest score at full time',
-      sudden_death: 'Sudden Death winner',
-      draw: 'Tied after Sudden Death',
-      forfeit: res.forfeitCause === 'leave'
-        ? 'Forfeit — a player left the match'
-        : res.forfeitCause === 'timeout'
-        ? 'Forfeit — reconnect time expired'
-        : 'Forfeit',
-    };
-
-    this.overlayContainer.innerHTML = `
-      <div class="screen result-screen">
-        <div class="panel">
-          <div style="text-align:center;">
-            <div style="font-size:13px;letter-spacing:0.1em;text-transform:uppercase;color:var(--ivory-muted);">
-              ${escapeHtml(MAPS[res.mapId].name)} · ${isFfa ? 'FREE-FOR-ALL' : `${res.teamSize}v${res.teamSize}`} · ${reasonText[res.reason]}
-            </div>
-            <h1 style="margin:4px 0;font-family:var(--font-display);font-size:clamp(38px,7vw,58px);color:${headingColor};line-height:1;">${heading}</h1>
-            ${
-              isFfa
-                ? `<div style="font-family:var(--font-display);font-size:28px;font-weight:800;color:var(--ivory-muted);">TOP SCORE: <span style="color:var(--orange);">${res.scores[0]}</span></div>`
-                : `<div style="font-family:var(--font-display);font-size:36px;font-weight:800;display:flex;justify-content:center;gap:24px;">
-                    <span style="color:var(--cyan);">▲ ${res.scores[0]}</span>
-                    <span style="opacity:.4;">—</span>
-                    <span style="color:var(--amber);">${res.scores[1]} ◆</span>
-                  </div>`
-            }
-          </div>
-
-          <table class="score-table">
-            <thead>
-              <tr>
-                ${isFfa ? '<th>#</th>' : ''}
-                <th>Player</th>
-                ${isFfa ? '' : '<th>Team</th>'}
-                <th class="num">K</th>
-                <th class="num">D</th>
-                <th class="num">DMG</th>
-                <th class="num">ACC</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${res.rows
-                .map(
-                  (r, idx) => {
-                    const pInfo = this.room?.players.find((pl) => pl.id === r.id);
-                    const pCol = isFfa ? getPlayerAccentColor('ffa', r.team, pInfo?.colorIndex ?? idx) : '';
-                    const swatch = isFfa ? `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${pCol};margin-right:6px;vertical-align:middle;"></span>` : '';
-                    return `
-                  <tr style="${r.id === this.selfId ? 'background:rgba(242,100,25,0.14);' : ''}">
-                    ${isFfa ? `<td style="font-family:var(--font-display);font-weight:700;color:${idx === 0 ? pCol : 'var(--ivory-muted)'};">#${idx + 1}</td>` : ''}
-                    <td>${swatch}<strong>${escapeHtml(r.name)}</strong> <span style="font-size:11px;opacity:.65;">${WEAPONS[r.primary].shortName}</span></td>
-                    ${isFfa ? '' : `<td style="color:${r.team === 0 ? 'var(--cyan)' : 'var(--amber)'};font-weight:700;">${r.team === 0 ? '▲ Cyan' : '◆ Amber'}</td>`}
-                    <td class="num">${r.kills}</td>
-                    <td class="num">${r.deaths}</td>
-                    <td class="num">${r.damage}</td>
-                    <td class="num">${r.accuracy}%</td>
-                  </tr>`;
-                  }
-                )
-                .join('')}
-            </tbody>
-          </table>
-
-          <div style="display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:18px;">
-            <button class="btn btn-primary" id="btn-rematch" type="button">${isOwner ? 'Rematch' : 'Vote Rematch'}</button>
-            ${isOwner ? `<button class="btn" id="btn-change-map" type="button">Change Map</button>` : ''}
-            <button class="btn" id="btn-res-leave" type="button">Leave</button>
-          </div>
-        </div>
-      </div>
-    `;
+    this.overlayContainer.innerHTML = resultScreen(res, this.room, this.selfId);
 
     document.getElementById('btn-rematch')!.addEventListener('click', () => {
       this.network.send({ v: PROTOCOL_VERSION, t: 'rematch' });
@@ -2064,73 +1901,27 @@ class RushpointApp {
     document.getElementById('btn-res-leave')!.addEventListener('click', () => this.leaveRoom());
   }
 
-  private patchLivePingCells(selfRtt: number): void {
+  private patchLobbyPing(selfRtt: number): void {
     if (this.screen === 'lobby' && this.selfId) {
       const el = this.overlayContainer.querySelector<HTMLElement>(`[data-lobby-ping="${this.selfId}"]`);
       if (el && selfRtt > 0) {
         const text = `${selfRtt}ms`;
         if (el.textContent !== text) el.textContent = text;
       }
-      return;
-    }
-    if (this.screen === 'playing' && this.showScoreboard && this.room) {
-      for (const p of this.room.players) {
-        const el = this.scoreboardOverlay.querySelector<HTMLElement>(`[data-score-ping="${p.id}"]`);
-        if (!el) continue;
-        const st = this.engine?.liveStats.get(p.id);
-        const val = p.id === this.selfId && selfRtt > 0 ? selfRtt : (st?.ping ?? p.ping);
-        const text = `${val} ms`;
-        if (el.textContent !== text) el.textContent = text;
-      }
     }
   }
 
   private renderScoreboard(): void {
-    if (!this.showScoreboard || !this.room || this.screen !== 'playing') {
+    if (!this.showScoreboard || !this.room || !this.engine || this.screen !== 'playing') {
       this.scoreboardOverlay.classList.add('hidden');
       return;
     }
-    const isFfa = this.room.mode === 'ffa';
-    const sortedPlayers = [...this.room.players].sort((a, b) => {
-      if (!isFfa) return a.team - b.team || a.id - b.id;
-      const sa = this.engine?.liveStats.get(a.id);
-      const sb = this.engine?.liveStats.get(b.id);
-      return (sb?.kills ?? 0) - (sa?.kills ?? 0) || (sa?.deaths ?? 0) - (sb?.deaths ?? 0);
-    });
+    const markup = liveBoard(this.room, this.selfId, this.engine.liveStats,
+      this.boardScores ?? this.room.scores, this.network.rttMs);
+    if (this.boardMarkup !== markup) {
+      this.scoreboardOverlay.innerHTML = this.boardMarkup = markup;
+    }
     this.scoreboardOverlay.classList.remove('hidden');
-    this.scoreboardOverlay.innerHTML = `
-      <div class="panel" style="width:min(620px,95vw);">
-        <div style="display:flex;justify-content:space-between;align-items:baseline;">
-          <h3 style="margin:0;font-family:var(--font-display);font-size:26px;">${escapeHtml(MAPS[this.room.mapId].name)} · ${isFfa ? (this.room.ffaRandomWeapons ? 'FFA · RANDOM GUNS' : 'FREE-FOR-ALL') : `${this.room.teamSize}v${this.room.teamSize}`}</h3>
-          <span style="font-family:var(--font-display);color:var(--ivory-muted);">FIRST TO ${this.room.targetScore}</span>
-        </div>
-        <table class="score-table">
-          <thead>
-            <tr>${isFfa ? '<th>#</th>' : ''}<th>Player</th>${isFfa ? '' : '<th>Team</th>'}<th>Weapon</th><th class="num">K</th><th class="num">D</th><th class="num">Ping</th><th>Status</th></tr>
-          </thead>
-          <tbody>
-            ${sortedPlayers
-              .map((p, idx) => {
-                const st = this.engine?.liveStats.get(p.id);
-                const pCol = isFfa ? FFA_COLORS[p.colorIndex % FFA_COLORS.length].hex : '';
-                const swatch = isFfa ? `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${pCol};margin-right:6px;vertical-align:middle;"></span>` : '';
-                return `
-              <tr style="${p.id === this.selfId ? 'background:rgba(242,100,25,0.12);' : ''}">
-                ${isFfa ? `<td style="font-family:var(--font-display);font-weight:700;color:${idx === 0 ? pCol : 'var(--ivory-muted)'};">#${idx + 1}</td>` : ''}
-                <td>${swatch}${escapeHtml(p.name)}</td>
-                ${isFfa ? '' : `<td style="color:${p.team === 0 ? 'var(--cyan)' : 'var(--amber)'};">${p.team === 0 ? '▲ Cyan' : '◆ Amber'}</td>`}
-                <td>${WEAPONS[st?.primary ?? p.primary].shortName}</td>
-                <td class="num">${st?.kills ?? 0}</td>
-                <td class="num">${st?.deaths ?? 0}</td>
-                <td class="num" data-score-ping="${p.id}">${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : (st?.ping ?? p.ping)} ms</td>
-                <td>${p.connected ? 'Online' : `DC (${p.reconnectLeftSec ?? 0}s)`}</td>
-              </tr>`;
-              })
-              .join('')}
-          </tbody>
-        </table>
-      </div>
-    `;
   }
 
   private renderPauseMenu(): void {
@@ -2140,8 +1931,10 @@ class RushpointApp {
     }
     this.pauseOverlay.classList.remove('hidden');
     this.pauseOverlay.innerHTML = `
-      <div class="panel" style="width:min(360px,92vw);text-align:center;">
-        <h2 style="margin:0 0 12px;font-family:var(--font-display);font-size:34px;">PAUSED</h2>
+      <div class="panel match-menu">
+        <div class="match-kicker">${this.room ? modeLabel(this.room) + ' · ' + matchGoal(this.room) : 'Match menu'}</div>
+        <h2>${this.room ? MAPS[this.room.mapId].name : 'Match menu'}</h2>
+        <p>${this.room?.phase === 'paused' ? 'Match paused' : 'The match continues while this menu is open.'}</p>
         <div style="display:flex;flex-direction:column;gap:10px;">
           <button class="btn btn-primary" id="btn-pause-resume" type="button">Resume</button>
           <button class="btn" id="btn-pause-settings" type="button">Settings</button>
@@ -2319,6 +2112,7 @@ class RushpointApp {
             <label class="setting-check"><input id="set-left-fire" type="checkbox" ${s.leftFireButton ? 'checked' : ''} /> Left Fire (fixed)</label>
             <label class="setting-check"><input id="set-right-fire" type="checkbox" ${s.rightFireButton ? 'checked' : ''} /> Right Fire (aim + fire)</label>
             <label class="setting-check"><input id="set-menu-music" type="checkbox" ${s.menuMusic ? 'checked' : ''} /> Menu Music</label>
+            <label class="setting-check"><input id="set-ambience" type="checkbox" ${s.mapAmbience ? 'checked' : ''} /> Map Ambience</label>
             <label class="setting-check"><input id="set-reduced" type="checkbox" ${s.reducedMotion ? 'checked' : ''} /> Reduced Motion</label>
             <label class="setting-check"><input id="set-perf" type="checkbox" ${s.showPerf ? 'checked' : ''} /> Show FPS &amp; Ping</label>
           </div>
@@ -2463,6 +2257,10 @@ class RushpointApp {
     });
     document.getElementById('set-menu-music')!.addEventListener('change', (e) => {
       this.settings.menuMusic = (e.target as HTMLInputElement).checked;
+      applyUiOnly();
+    });
+    document.getElementById('set-ambience')!.addEventListener('change', (e) => {
+      this.settings.mapAmbience = (e.target as HTMLInputElement).checked;
       applyUiOnly();
     });
     document.getElementById('set-reduced')!.addEventListener('change', (e) => {
@@ -2745,25 +2543,20 @@ class RushpointApp {
     this.lastResult = null;
     this.showPauseMenu = false;
     this.showScoreboard = false;
-    this.killFeed = [];
-    this.hitMarkerTimer = 0;
-    this.damageFlashTimer = 0;
-    this.damageDirTimer = 0;
-    this.lastSelfHp = 100;
-    this.lastHudAlive = false;
-    this.lastHudPrimary = null;
-    this.hudCache.killFeedHtml = '';
-    this.hudCache.bannerHtml = '';
-    if (this.hudRefs) {
-      this.hudRefs.killFeed.innerHTML = '';
-      this.hudRefs.centerBanner.innerHTML = '';
-      this.hudRefs.hitMarker.className = 'hit-marker';
-      this.hudRefs.dmgVig.style.opacity = '0';
-      this.hudRefs.dmgDir.style.opacity = '0';
-    }
+    this.resetMatchHud();
     this.screen = 'menu';
     this.engine?.setInMatchMode(false);
     this.renderScreen();
+  }
+
+  private resetMatchHud(): void {
+    this.combat.reset();
+    this.roundHud.reset();
+    this.lastSelfHp = 100;
+    this.lastHudAlive = false;
+    this.lastHudPrimary = null;
+    this.boardScores = null;
+    this.nextBoardUpdate = 0;
   }
 
   private updateHud(d: HudFrameData): void {
@@ -2772,102 +2565,23 @@ class RushpointApp {
     if (this.gyroEligible) {
       this.requestGyro(!document.hidden && d.alive && (this.settings.gyroMode === 'always' || d.ads));
     }
-    const c = this.hudCache;
-
-    if (d.mode === 'ffa') {
-      const meInfo = this.room?.players.find((pl) => pl.id === this.selfId);
-      const selfCol = getPlayerAccentColor('ffa', 0, meInfo?.colorIndex ?? 0);
-      let leaderCol = '#F59F00';
-      let bestK = -1;
-      for (const pl of this.room?.players ?? []) {
-        const k = this.engine?.liveStats.get(pl.id)?.kills ?? 0;
-        if (k > bestK) {
-          bestK = k;
-          leaderCol = getPlayerAccentColor('ffa', pl.team, pl.colorIndex);
-        }
-      }
-      if (c.scoreCLbl !== 'YOU') {
-        c.scoreCLbl = 'YOU';
-        refs.scoreCLabel.textContent = 'YOU';
-        refs.scoreCLabel.style.fontSize = '12px';
-      }
-      if (c.scoreCCol !== selfCol) {
-        c.scoreCCol = selfCol;
-        refs.scoreCLabel.parentElement!.style.color = selfCol;
-      }
-      const sC = String(d.selfKills);
-      if (c.scoreC !== sC) { c.scoreC = sC; refs.scoreC.textContent = sC; }
-      const sA = String(d.scores[0]);
-      if (c.scoreA !== sA) { c.scoreA = sA; refs.scoreA.textContent = sA; }
-      if (c.scoreALbl !== 'TOP') {
-        c.scoreALbl = 'TOP';
-        refs.scoreALabel.textContent = 'TOP';
-        refs.scoreALabel.style.fontSize = '12px';
-      }
-      if (c.scoreACol !== leaderCol) {
-        c.scoreACol = leaderCol;
-        refs.scoreALabel.parentElement!.style.color = leaderCol;
-      }
-    } else {
-      if (c.scoreCLbl !== '▲') {
-        c.scoreCLbl = '▲';
-        refs.scoreCLabel.textContent = '▲';
-        refs.scoreCLabel.style.fontSize = '';
-      }
-      if (c.scoreCCol !== '') { c.scoreCCol = ''; refs.scoreCLabel.parentElement!.style.color = ''; }
-      const sC = String(d.scores[0]);
-      if (c.scoreC !== sC) { c.scoreC = sC; refs.scoreC.textContent = sC; }
-      const sA = String(d.scores[1]);
-      if (c.scoreA !== sA) { c.scoreA = sA; refs.scoreA.textContent = sA; }
-      if (c.scoreALbl !== '◆') {
-        c.scoreALbl = '◆';
-        refs.scoreALabel.textContent = '◆';
-        refs.scoreALabel.style.fontSize = '';
-      }
-      if (c.scoreACol !== '') { c.scoreACol = ''; refs.scoreALabel.parentElement!.style.color = ''; }
+    const now = performance.now();
+    this.boardScores = d.scores;
+    if (this.room && this.engine) {
+      this.roundHud.update(d, this.room, this.selfId, this.engine.liveStats, now);
     }
-
-    let clockStr = '';
-    if (d.phase === 'sudden_death') {
-      clockStr = `SD ${d.suddenDeathLeftSec}s`;
-      refs.clock.classList.add('sd');
-    } else {
-      const m = Math.floor(d.timeLeftSec / 60);
-      const s = d.timeLeftSec % 60;
-      clockStr = `${m}:${String(s).padStart(2, '0')}`;
-      refs.clock.classList.remove('sd');
-    }
-    if (c.clock !== clockStr) { c.clock = clockStr; refs.clock.textContent = clockStr; }
-
     refs.perf.classList.toggle('hidden', !this.settings.showPerf);
     if (this.settings.showPerf) {
       const size = this.settings.adaptiveResolution ? ` · ${this.canvas.width}×${this.canvas.height}` : '';
       const power = this.powerMode === 'normal' ? '' : this.powerMode === 'saver' ? ' · Saver' : ' · Heat';
       const perfStr = `${d.fps || '…'} FPS · ${d.ping} ms${size}${power}`;
-      if (c.perf !== perfStr) { c.perf = perfStr; refs.perf.textContent = perfStr; }
+      if (this.lastPerf !== perfStr) { this.lastPerf = perfStr; refs.perf.textContent = perfStr; }
     }
-    if (this.showScoreboard) {
-      const now = performance.now();
-      if (now - this.lastScoreboardPingPatch >= 250) {
-        this.lastScoreboardPingPatch = now;
-        this.patchLivePingCells(d.ping);
-      }
+    if (this.showScoreboard && now >= this.nextBoardUpdate) {
+      this.nextBoardUpdate = now + 250;
+      this.renderScoreboard();
     }
-
     this.lastSelfHp = d.hp;
-    const hpStr = String(d.hp);
-    if (c.hp !== hpStr) {
-      c.hp = hpStr;
-      refs.hpNum.textContent = hpStr;
-      refs.hpFill.style.width = `${Math.max(0, Math.min(100, d.hp))}%`;
-      refs.hpFill.style.background = d.hp > 50 ? 'var(--ok)' : d.hp > 25 ? 'var(--amber)' : 'var(--danger)';
-    }
-
-    const wepStr = WEAPONS[d.weaponId].shortName + (d.spawnProtected ? ' · SHIELD' : '');
-    if (c.wep !== wepStr) {
-      c.wep = wepStr;
-      refs.wepName.textContent = wepStr;
-    }
     if (
       d.mode === 'ffa' &&
       this.room?.ffaRandomWeapons &&
@@ -2878,85 +2592,18 @@ class RushpointApp {
     }
     this.lastHudAlive = d.alive;
     this.lastHudPrimary = d.alive ? d.primaryId : this.lastHudPrimary;
-    refs.ammoNum.parentElement?.parentElement?.classList.toggle('protected', d.spawnProtected && d.alive);
-    const ammoStr = String(d.ammo);
-    if (c.ammo !== ammoStr) { c.ammo = ammoStr; refs.ammoNum.textContent = ammoStr; }
-    const maxAmmoStr = `/ ${d.maxAmmo}`;
-    if (c.maxAmmo !== maxAmmoStr) { c.maxAmmo = maxAmmoStr; refs.ammoMax.textContent = maxAmmoStr; }
-    refs.reloadBar.classList.toggle('hidden', !d.reloading);
-    if (d.reloading && c.reloadPct !== d.reloadPct) {
-      c.reloadPct = d.reloadPct;
-      refs.reloadFill.style.width = `${d.reloadPct}%`;
-    } else if (!d.reloading) {
-      c.reloadPct = -1;
-    }
 
-    // Hide hipfire crosshair when aiming down sights; show circular sniper scope once mesh yields to reticle!
-    const isSniperScoped = d.alive && d.ads && d.weaponId === 'sniper' && !d.reloading && d.adsBlend > 0.72;
-    refs.sniperScope.classList.toggle('hidden', !isSniperScoped);
+    // Use the same transition as the gun, including the first frames of zoom-out.
+    refs.sniperScope.classList.toggle('hidden', !d.alive || !d.scoped);
     refs.crosshair.classList.toggle('ads', d.ads);
-    refs.crosshair.classList.toggle('hidden', !d.alive || d.ads);
+    refs.crosshair.classList.toggle('hidden', !d.alive || d.scoped || (d.weaponId !== 'sniper' && d.adsBlend >= 0.9));
 
-    // Decay hit marker & damage vignette with real frame delta time
-    if (this.hitMarkerTimer > 0) {
-      this.hitMarkerTimer -= d.dt;
-      if (this.hitMarkerTimer <= 0) refs.hitMarker.classList.remove('show', 'hs', 'kill');
-    }
-    if (this.damageFlashTimer > 0) {
-      this.damageFlashTimer -= d.dt;
-      refs.dmgVig.style.opacity = String(Math.max(0, this.damageFlashTimer / 0.25));
-    } else {
-      refs.dmgVig.style.opacity = '0';
-    }
-    if (this.damageDirTimer > 0) {
-      this.damageDirTimer -= d.dt;
-      refs.dmgDir.style.opacity = String(Math.max(0, this.damageDirTimer / 0.7));
-      refs.dmgDir.style.transform = `rotate(${this.damageDirAngle}deg)`;
-    } else {
-      refs.dmgDir.style.opacity = '0';
-    }
-
-    // Kill feed cleanup (only rewrites DOM when entries change!)
-    const now = performance.now();
-    if (this.killFeed.length > 0 && this.killFeed[this.killFeed.length - 1].expiresAt <= now) {
-      this.killFeed = this.killFeed.filter((k) => k.expiresAt > now);
-    }
-    const kfHtml = this.killFeed.map((k) => `<div class="kf-item">${k.html}</div>`).join('');
-    if (c.killFeedHtml !== kfHtml) {
-      c.killFeedHtml = kfHtml;
-      refs.killFeed.innerHTML = kfHtml;
-    }
-
-    // Center banner for countdown / paused / respawn (only rewrites DOM when text changes!)
-    let bannerHtml = '';
-    if (d.phase === 'countdown' && this.room) {
-      bannerHtml = `<div class="countdown-num">${Math.max(1, this.room.countdownLeftSec)}</div><div style="font-family:var(--font-display);font-size:20px;letter-spacing:0.12em;">GET READY</div>`;
-    } else if (d.phase === 'paused' && this.room) {
-      bannerHtml = `<div class="respawn-card"><div style="font-family:var(--font-display);font-size:26px;color:var(--orange);">MATCH PAUSED</div><div>${escapeHtml(this.room.pauseReason ?? 'Waiting for player')} (${this.room.pauseLeftSec ?? 0}s)</div></div>`;
-    } else if (!d.alive) {
-      const nextWepLine =
-        d.mode === 'ffa' && this.room?.ffaRandomWeapons
-          ? `<div style="font-size:12px;color:var(--ivory-muted);margin-top:4px;">Next weapon: ${d.nextPrimaryId ? WEAPONS[d.nextPrimaryId].shortName : 'RANDOM'}</div>`
-          : '';
-      bannerHtml = `<div class="respawn-card"><div style="font-family:var(--font-display);font-size:28px;">RESPAWNING IN ${d.respawnSec.toFixed(1)}s</div>${nextWepLine}</div>`;
-    }
-    if (c.bannerHtml !== bannerHtml) {
-      c.bannerHtml = bannerHtml;
-      refs.centerBanner.innerHTML = bannerHtml;
-    }
+    this.combat.update(now, this.engine?.input.yaw ?? 0);
 
     // Click-to-resume pointer lock hint on desktop (hidden while ADSing so sight picture stays unobstructed!)
     const showHint = !this.isTouchActive() && d.alive && !d.pointerLocked && !d.ads && !this.showPauseMenu && !this.showSettings;
     refs.resumeHint.classList.toggle('hidden', !showHint);
   }
-}
-
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
 }
 
 function escapeAttr(s: string): string {

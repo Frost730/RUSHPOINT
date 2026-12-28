@@ -1,4 +1,5 @@
-import type { MaterialTag, WeaponId } from '../shared/types.js';
+import type { MapId, MaterialTag, WeaponId } from '../shared/types.js';
+import { startAmbience, type SpatialCue } from './mapAudio.js';
 import { WEAPONS } from '../shared/weapons.js';
 
 export type StepSurface = 'concrete' | 'sandstone' | 'grass' | 'wood' | 'metal';
@@ -157,15 +158,42 @@ export class SoundEngine {
   private menuMusicEnabled = true;
   private menuMusicActive = false;
   private menuFadeTimer: number | null = null;
-  private menuVisibilityBound = false;
+  private visibilityBound = false;
+  private ambienceMap: MapId | null = null;
+  private ambience: ReturnType<typeof startAmbience> | null = null;
   private readonly menuMusicGain = 0.24;
 
   private readonly handleVisibilityChange = (): void => {
     this.syncMenuMusic();
+    this.syncAmbience();
   };
+
+  private bindVisibility(): void {
+    if (!this.visibilityBound && typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+      this.visibilityBound = true;
+    }
+  }
+
+  setAmbience(map: MapId | null): void {
+    this.ambienceMap = map;
+    this.syncAmbience();
+  }
+
+  private syncAmbience(): void {
+    const hidden = typeof document !== 'undefined' && document.hidden;
+    const map = hidden || this.volume <= 0.005 ? null : this.ambienceMap;
+    if (this.ambience?.map === map) return;
+    this.ambience?.stop(hidden || this.volume <= 0.005);
+    this.ambience = null;
+    if (map && this.ctx && this.masterGain && this.pinkBuffer && this.whiteBuffer) {
+      this.ambience = startAmbience(this.ctx, this.masterGain, map, this.pinkBuffer, this.whiteBuffer);
+    }
+  }
 
   setVolume(v: number): void {
     this.volume = Math.max(0, Math.min(1, v));
+    this.syncAmbience();
     if (this.masterGain && this.ctx) {
       const target = this.volume * 0.92;
       if (this.ctx.state !== 'running') {
@@ -209,10 +237,7 @@ export class SoundEngine {
       a.volume = 0;
       a.src = '/audio/menu_music.mp3';
       this.menuAudio = a;
-      if (!this.menuVisibilityBound && typeof document !== 'undefined') {
-        this.menuVisibilityBound = true;
-        document.addEventListener('visibilitychange', this.handleVisibilityChange);
-      }
+      this.bindVisibility();
     }
     return this.menuAudio;
   }
@@ -282,6 +307,9 @@ export class SoundEngine {
   }
 
   dispose(): void {
+    this.ambience?.stop(true);
+    this.ambience = null;
+    this.ambienceMap = null;
     if (this.menuFadeTimer !== null) {
       clearInterval(this.menuFadeTimer);
       this.menuFadeTimer = null;
@@ -291,9 +319,9 @@ export class SoundEngine {
       this.menuAudio.src = '';
       this.menuAudio = null;
     }
-    if (this.menuVisibilityBound && typeof document !== 'undefined') {
+    if (this.visibilityBound && typeof document !== 'undefined') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
-      this.menuVisibilityBound = false;
+      this.visibilityBound = false;
     }
   }
 
@@ -331,6 +359,8 @@ export class SoundEngine {
         }
 
         this.buildNoiseBuffers();
+        this.bindVisibility();
+        this.syncAmbience();
       }
 
       if (this.ctx.state !== 'running') {
@@ -566,12 +596,12 @@ export class SoundEngine {
     }
   }
 
-  playShot(weapon: WeaponId, pan = 0, distance = 0): void {
+  playShot(weapon: WeaponId, source?: SpatialCue): void {
     if (!this.ctx || !this.whiteBuffer) return;
-    const isSelf = distance <= 2;
-    const distGain = isSelf ? 1.0 : Math.max(0.10, 1 / (1 + distance * 0.068));
-    const lowpassHz = isSelf ? undefined : Math.max(1450, 9500 - distance * 130);
-    const dest = this.getDest(pan, distGain, lowpassHz);
+    const isSelf = !source;
+    const distGain = source ? Math.max(0.10, 1 / (1 + source.distance * 0.068)) : 1;
+    const lowpassHz = source?.occluded ? Math.min(2100, source.cutoff) : source?.cutoff;
+    const dest = this.getDest(source?.pan, distGain * (source?.occluded ? 0.72 : 1), lowpassHz);
     if (!dest) return;
     const t = this.ctx.currentTime;
 
@@ -655,24 +685,24 @@ export class SoundEngine {
   }
 
   playFootstep(
-    pan = 0,
-    distance = 0,
     opts?: {
       sprinting?: boolean;
       crouching?: boolean;
       surface?: StepSurface;
-      occluded?: boolean;
+      source?: SpatialCue;
       actorId?: number;
     }
   ): void {
     if (!this.ctx || !this.whiteBuffer) return;
+    const source = opts?.source;
+    const distance = source?.distance ?? 0;
     if (distance > 32) return;
 
     const sprinting = opts?.sprinting ?? false;
     const crouching = opts?.crouching ?? false;
     const surface: StepSurface = opts?.surface ?? 'concrete';
-    const occluded = opts?.occluded ?? false;
-    const isSelf = distance <= 1;
+    const occluded = source?.occluded ?? false;
+    const isSelf = !source;
 
     if (!isSelf) {
       const now = performance.now();
@@ -697,11 +727,11 @@ export class SoundEngine {
     const baseDist = isSelf ? 0.95 : Math.max(0.14, 1 / (1 + distance * 0.068)) * 1.0;
     const occMult = !isSelf && occluded ? 0.62 : 1.0;
     const randGain = 0.90 + Math.random() * 0.20;
-    const lowpassHz = !isSelf && occluded ? Math.max(420, 960 - distance * 14) : isSelf ? 6600 : undefined;
+    const lowpassHz = occluded ? Math.max(420, 960 - distance * 14) : source?.cutoff ?? 6600;
 
     this.stepFlip = !this.stepFlip;
     this.stepVariant = (this.stepVariant + 1) & 3;
-    const finalPan = isSelf ? (this.stepFlip ? -0.10 : 0.10) : pan;
+    const finalPan = source?.pan ?? (this.stepFlip ? -0.10 : 0.10);
     const dest = this.getDest(finalPan, Math.min(1, baseDist * stanceGain * occMult * randGain), lowpassHz);
     if (!dest) return;
 
@@ -1262,23 +1292,22 @@ export class SoundEngine {
     opts?: {
       empty?: boolean;
       reloadSec?: number;
-      pan?: number;
-      distance?: number;
-      occluded?: boolean;
+      source?: SpatialCue;
     }
   ): void {
     if (!this.ctx || !this.whiteBuffer) return;
-    const distance = opts?.distance ?? 0;
-    const isSelf = distance <= 1.5;
+    const source = opts?.source;
+    const distance = source?.distance ?? 0;
+    const isSelf = !source;
     if (!isSelf && distance > 14) return;
 
     const empty = opts?.empty ?? false;
-    const occluded = opts?.occluded ?? false;
-    const pan = isSelf ? 0.05 : (opts?.pan ?? 0);
+    const occluded = source?.occluded ?? false;
+    const pan = source?.pan ?? 0.05;
     const distGain = isSelf
       ? 0.36
       : Math.max(0.10, 1 / (1 + distance * 0.11)) * (occluded ? 0.44 : 0.54);
-    const lowpassHz = !isSelf && occluded ? 1450 : 9500;
+    const lowpassHz = occluded ? 1450 : source?.cutoff;
 
     if (isSelf) {
       this.stopReload();
@@ -1304,7 +1333,7 @@ export class SoundEngine {
       (weapon === 'pistol' && this.sampleBuffers.has('rel_pistol_mag_out') && this.sampleBuffers.has('rel_pistol_mag_in'));
 
     if (hasRealSet) {
-      const realDest = this.getDest(pan, realGain, !isSelf && occluded ? 1450 : undefined);
+      const realDest = this.getDest(pan, realGain, lowpassHz);
       if (!realDest) return;
       if (isSelf) this.activeReloadBus = realDest;
       if (weapon === 'carbine') {
