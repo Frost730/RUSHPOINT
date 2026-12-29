@@ -46,6 +46,7 @@ import {
 } from '../shared/constants.js';
 import { MAPS, isSmallTeamSize } from '../shared/maps/index.js';
 import { findFfaStarts } from './ffaSpawns.js';
+import { arrangeLobbyTeams } from './lobbyTeams.js';
 import {
   depenetrateHorizontal,
   getCompiledMap,
@@ -1000,18 +1001,26 @@ export class GameRoom {
         return;
       }
 
-      case 'auto_balance': {
+      case 'auto_balance':
+      case 'shuffle_teams': {
         if (this.phase !== 'lobby') return;
         if (p.id !== this.ownerId) {
-          this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'error', code: 'NOT_OWNER', message: 'Only the room owner can auto-balance teams.' });
+          this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'error', code: 'NOT_OWNER', message: 'Only the room owner can balance or shuffle teams.' });
           return;
         }
-        const sorted = Array.from(this.players.values()).sort((a, b) => a.joinedAt - b.joinedAt);
-        sorted.forEach((pl, idx) => {
-          pl.team = (idx % 2) as TeamId;
-        });
+        if (this.gameMode !== 'tdm') {
+          this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'error', code: 'INVALID_MODE', message: 'Team controls are only available in Team Deathmatch.' });
+          return;
+        }
+        const shuffle = msg.t === 'shuffle_teams';
+        if (!arrangeLobbyTeams(Array.from(this.players.values()), msg.t)) {
+          // Give just the host feedback without clearing a lobby notice or anyone's readiness.
+          const notice = shuffle ? 'Connect at least two players to shuffle.' : 'Teams already balanced. Ready status unchanged.';
+          this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'room_state', room: { ...this.buildRoomState(), notice } });
+          return;
+        }
         this.resetAllReady();
-        this.notice = 'Teams balanced. Readiness reset.';
+        this.notice = shuffle ? 'Teams shuffled. Readiness reset.' : 'Teams balanced. Readiness reset.';
         this.broadcastRoomState();
         return;
       }
