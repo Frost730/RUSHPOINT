@@ -57,6 +57,7 @@ import { PlayerAssets } from './modelAssets.js';
 import { FramePacing } from './framePacing.js';
 import type { QualityPreset, UserSettings } from './settings.js';
 import { Viewmodel } from './viewmodel.js';
+import { TRACER_LENGTH, TracerBoltFX } from './tracer.js';
 import { buildWorld, type BuiltWorld } from './world.js';
 
 interface RemoteInterpSample {
@@ -106,19 +107,6 @@ interface PendingMove {
 }
 
 const MAX_TRACERS = 48;
-
-interface TracerBoltFX {
-  mesh: THREE.Group;
-  trailLine: THREE.Line<THREE.BufferGeometry, THREE.LineBasicMaterial>;
-  start: THREE.Vector3;
-  dir: THREE.Vector3;
-  dist: number;
-  traveled: number;
-  speed: number;
-  life: number;
-  maxLife: number;
-  trailOpacity: number;
-}
 
 interface CasingFX {
   mesh: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshStandardMaterial>;
@@ -280,11 +268,10 @@ export class GameEngine {
   private disposed = false;
   private contextLost = false;
   private canvasEl: HTMLCanvasElement;
-  private readonly tmpZAxis = new THREE.Vector3(0, 0, 1);
+  private readonly tmpForward = new THREE.Vector3();
   private readonly tmpMuzzlePos = new THREE.Vector3();
   private readonly tmpEndPos = new THREE.Vector3();
   private readonly tmpDiff = new THREE.Vector3();
-  private readonly tmpDir = new THREE.Vector3();
 
   static async prepareRenderer(canvas: HTMLCanvasElement): Promise<THREE.WebGLRenderer> {
     // Context creation, WebGL capability queries and model construction can
@@ -347,7 +334,7 @@ export class GameEngine {
     // Shared FX geometries & materials (zero per-shot allocations!)
     this.boltCoreGeo = new THREE.CylinderGeometry(0.011, 0.005, 1.35, 5);
     this.boltCoreGeo.rotateX(Math.PI / 2);
-    this.boltGlowGeo = new THREE.CylinderGeometry(0.028, 0.012, 1.85, 6);
+    this.boltGlowGeo = new THREE.CylinderGeometry(0.028, 0.012, TRACER_LENGTH, 6);
     this.boltGlowGeo.rotateX(Math.PI / 2);
     this.boltCoreMat = new THREE.MeshBasicMaterial({ color: '#FFFCE6' });
     this.boltGlowMat = new THREE.MeshBasicMaterial({ color: '#FF982E', transparent: true, opacity: 0.54, depthWrite: false });
@@ -538,14 +525,7 @@ export class GameEngine {
       new THREE.Mesh(this.boltGlowGeo, this.boltGlowMat),
       new THREE.Mesh(this.boltCoreGeo, this.boltCoreMat)
     );
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(6, 3).setUsage(THREE.DynamicDrawUsage));
-    return {
-      mesh,
-      trailLine: new THREE.Line(geometry, new THREE.LineBasicMaterial({ transparent: true, depthWrite: false })),
-      start: new THREE.Vector3(), dir: new THREE.Vector3(),
-      dist: 0, traveled: 0, speed: 0, life: 0, maxLife: 0, trailOpacity: 0,
-    };
+    return new TracerBoltFX(mesh);
   }
 
   private releaseTracer(tb: TracerBoltFX): void {
@@ -1051,15 +1031,15 @@ export class GameEngine {
       const oz = uqPos(ev.oz);
 
       const isSelf = ev.sid === this.selfId;
+      const fromBarrel = isSelf && wepId === this.selfWeapon && this.selfAlive;
       const muzzleStart = this.tmpMuzzlePos.set(ox, oy, oz);
       if (isSelf) {
         // Update the counter with the confirmed shot instead of waiting for
         // the next 15 Hz snapshot. Never apply an old weapon's ammo to a swap.
         if (ev.ammo !== undefined && wepId === this.selfWeapon) this.selfAmmo = ev.ammo;
         this.selfProtected = false;
-        if (wepId === this.selfWeapon && this.selfAlive) {
+        if (fromBarrel) {
           this.viewmodel.triggerFire();
-          this.viewmodel.getMuzzleWorldPosition(muzzleStart);
           // Manual actions eject at the rear of the stroke, after the shot.
           if (wepId !== 'shotgun' && wepId !== 'sniper') this.spawnShellCasing(wepId);
         }
@@ -1080,8 +1060,6 @@ export class GameEngine {
 
       // Emit volumetric glowing bullet tracer bolt + smoky vapor trail + impact sparks/decal
       const isShotgun = wepId === 'shotgun';
-      const isSniper = wepId === 'sniper';
-      const boltScale = isSniper ? 1.55 : isShotgun ? 0.65 : 1.0;
       for (let i = 0; i < ev.ends.length; i += 3) {
         const pelletIdx = i / 3;
         const hitType = ev.ht ? (ev.ht[pelletIdx] ?? 1) : 1;
@@ -1089,35 +1067,13 @@ export class GameEngine {
         const ey = uqPos(ev.ends[i + 1]);
         const ez = uqPos(ev.ends[i + 2]);
         const end = this.tmpEndPos.set(ex, ey, ez);
-        const diff = this.tmpDiff.copy(end).sub(muzzleStart);
-        const dist = Math.max(0.2, diff.length());
-        const dir = this.tmpDir.copy(diff).divideScalar(dist);
 
         if (this.tracerBolts.length >= MAX_TRACERS) {
           this.releaseTracer(this.tracerBolts.shift()!);
         }
         const tracer = this.idleTracers.pop() ?? this.createTracer();
-        tracer.start.copy(muzzleStart);
-        tracer.dir.copy(dir);
-        tracer.dist = dist;
-        tracer.traveled = Math.min(dist, 0.9);
-        tracer.speed = isSniper ? 210 : isShotgun ? 95 : 145;
-        tracer.life = tracer.maxLife = isSniper ? 0.30 : isShotgun ? 0.14 : 0.22;
-        const { mesh, trailLine } = tracer;
-        mesh.visible = true;
-        mesh.scale.set(boltScale * 0.9, boltScale * 0.9, isSniper ? 1.85 : isShotgun ? 0.55 : 1);
-        mesh.position.copy(muzzleStart);
-        mesh.quaternion.setFromUnitVectors(this.tmpZAxis, dir);
-
-        const position = trailLine.geometry.getAttribute('position');
-        position.setXYZ(0, muzzleStart.x, muzzleStart.y, muzzleStart.z);
-        position.setXYZ(1, ex, ey, ez);
-        position.needsUpdate = true;
-        trailLine.geometry.computeBoundingSphere();
-        trailLine.material.color.set(isSniper ? '#FFF1C2' : isSelf ? '#FFE4A3' : '#FFB36B');
-        tracer.trailOpacity = (isSniper ? 0.62 : isShotgun ? 0.30 : 0.42) * (reduced ? 0.55 : 1);
-        trailLine.material.opacity = tracer.trailOpacity;
-        this.scene.add(mesh, trailLine);
+        tracer.reset(wepId, fromBarrel ? null : muzzleStart, end, isSelf, reduced);
+        this.scene.add(tracer.mesh, tracer.trailLine);
         this.tracerBolts.push(tracer);
 
         // Resolve the actual shot direction, independent of the animated muzzle.
@@ -1177,18 +1133,13 @@ export class GameEngine {
       }
     }
 
-    // Animate volumetric bullet tracer bolts & vapor trails
+    // Age effects on simulation frames, but pose them only on rendered frames.
+    const equipped = this.inMatchMode && this.selfAlive ? this.selfWeapon : null;
     for (let i = this.tracerBolts.length - 1; i >= 0; i--) {
       const tb = this.tracerBolts[i];
-      tb.life -= dt;
-      tb.traveled = Math.min(tb.dist, tb.traveled + tb.speed * dt);
-      tb.mesh.position.copy(tb.start).addScaledVector(tb.dir, tb.traveled);
-      tb.mesh.visible = tb.traveled < tb.dist - 0.25 && tb.life > 0;
-      if (tb.life <= 0) {
+      if (!tb.advance(dt, equipped)) {
         this.releaseTracer(tb);
         this.tracerBolts.splice(i, 1);
-      } else {
-        tb.trailLine.material.opacity = (tb.life / tb.maxLife) ** 1.5 * tb.trailOpacity;
       }
     }
 
@@ -1571,6 +1522,17 @@ export class GameEngine {
     }
 
     if (draw) {
+      // Camera, recoil and sprint recovery now match the frame being drawn.
+      // Sample once for all pellets, even when simulation outpaces rendering.
+      let haveMuzzle = false;
+      for (const tracer of this.tracerBolts) {
+        if (tracer.localWeapon && !haveMuzzle) {
+          this.viewmodel.getMuzzleWorldPosition(this.tmpMuzzlePos);
+          this.camera.getWorldDirection(this.tmpForward);
+          haveMuzzle = true;
+        }
+        tracer.draw(this.tmpMuzzlePos, this.tmpForward);
+      }
       // The first live view during countdown (or rejoin) has the right lights.
       if (!this.shotEffectsReady && this.viewmodel.root.visible) this.prepareShotEffects();
       this.renderer.render(this.scene, this.camera);

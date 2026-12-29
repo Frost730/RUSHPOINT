@@ -52,8 +52,8 @@ type SampleKey =
 const SAMPLE_URLS: Record<SampleKey, string> = {
   fire_carbine: '/audio/fire_carbine.wav',
   fire_smg: '/audio/fire_smg.mp3',
-  fire_shotgun: '/audio/fire_shotgun.wav',
-  fire_sniper: '/audio/fire_sniper.wav',
+  fire_shotgun: '/audio/fire_shotgun.wav?v=101d1d9a',
+  fire_sniper: '/audio/fire_sniper.wav?v=247f33e6',
   fire_pistol: '/audio/fire_pistol.wav',
   rel_carbine_mag_out: '/audio/rel_carbine_mag_out.wav',
   rel_carbine_mag_in: '/audio/rel_carbine_mag_in.wav',
@@ -128,6 +128,29 @@ export function materialToSurface(mat: MaterialTag): StepSurface {
     return 'metal';
   }
   return 'concrete';
+}
+
+// A sniper shot, bolt and hit cues can overlap faster than the compressor
+// reacts. Apply makeup gain inside the curve so peaks round off before the
+// output clips. The normal part of the mix keeps its original linear gain.
+function effectsOutput(ctx: AudioContext, makeup: number): AudioNode {
+  if (typeof ctx.createWaveShaper !== 'function') {
+    const gain = ctx.createGain();
+    gain.gain.value = makeup;
+    return gain;
+  }
+  const knee = 0.84;
+  const ceiling = 0.92;
+  const width = ceiling - knee;
+  const curve = new Float32Array(2049);
+  for (let i = 0; i < curve.length; i++) {
+    const x = (2 * i / (curve.length - 1) - 1) * makeup;
+    const over = Math.abs(x) - knee;
+    curve[i] = over <= 0 ? x : Math.sign(x) * (knee + width * Math.tanh(over / width));
+  }
+  const shaper = ctx.createWaveShaper();
+  shaper.curve = curve;
+  return shaper;
 }
 
 export class SoundEngine {
@@ -349,14 +372,11 @@ export class SoundEngine {
           this.compressor.ratio.value = 6;
           this.compressor.attack.value = 0.002;
           this.compressor.release.value = 0.10;
-          const makeup = this.ctx.createGain();
-          makeup.gain.value = 1.85;
           this.masterGain.connect(this.compressor);
-          this.compressor.connect(makeup);
-          makeup.connect(this.ctx.destination);
-        } else {
-          this.masterGain.connect(this.ctx.destination);
         }
+        const output = effectsOutput(this.ctx, this.compressor ? 1.85 : 1);
+        (this.compressor ?? this.masterGain).connect(output);
+        output.connect(this.ctx.destination);
 
         this.buildNoiseBuffers();
         this.bindVisibility();
@@ -625,7 +645,9 @@ export class SoundEngine {
         const actBus = this.getDest(0.06, 0.70);
         if (actBus) {
           this.activeShotActionBus = actBus;
-          if (!this.playBuffer('rel_shotgun_pump', t + 0.22, actBus, { gain: 0.86, maxDur: 0.60, fadeOutSec: 0.04 })) {
+          // Leave headroom for the pump transient overlapping the blast at high volume.
+          const pumpGain = Math.min(0.86, 0.62 / this.volume);
+          if (!this.playBuffer('rel_shotgun_pump', t + 0.22, actBus, { gain: pumpGain, maxDur: 0.60, fadeOutSec: 0.04 })) {
             this.rackShotgunPump(t + 0.22, actBus, 0.65);
           }
         }

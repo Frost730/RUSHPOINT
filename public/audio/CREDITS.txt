@@ -3,11 +3,11 @@ RUSHPOINT Offline Weapon Audio — CC0 1.0 Universal (Public Domain) Credits
 All files in this folder are free CC0 / Public Domain audio clips bundled locally
 so RUSHPOINT works 100% offline with zero external runtime requests.
 
-Firing Sounds (Openverse / Freesound, license=cc0 — trimmed & normalized to -0.9 dB):
+Firing Sounds (Openverse / Freesound, license=cc0 — trimmed and level-matched):
 - fire_carbine.wav  : "G36-E Fire" by CS279 (CC0 1.0)
 - fire_smg.mp3      : "Silenced Shot" by magnuswaker (CC0 1.0)
-- fire_shotgun.wav  : "Shotgun Blast 1" by magnuswaker (CC0 1.0)
-- fire_sniper.wav   : "Sniper Rifle" by SuperPhat (CC0 1.0)
+- fire_shotgun.wav  : "Shotgun Blast 1" by magnuswaker (CC0 1.0), remastered to reduce sub-bass rumble and emphasize the initial blast
+- fire_sniper.wav   : "Sniper Rifle" by SuperPhat (CC0 1.0), remastered to control blast peaks and leave room for the bolt
 - fire_pistol.wav   : "9mm_gunshot.wav" by mnslugger20 (CC0 1.0)
 
 Reload & Mechanical Action Tracks (trimmed & downsampled mono 16-bit WAV):
