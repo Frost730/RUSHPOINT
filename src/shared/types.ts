@@ -294,6 +294,7 @@ export type ClientMessage =
   | { v: number; t: 'set_ffa_random_weapons'; enabled: boolean }
   | { v: number; t: 'switch_team'; team: TeamId }
   | { v: number; t: 'auto_balance' }
+  | { v: number; t: 'shuffle_teams' }
   | { v: number; t: 'set_ready'; ready: boolean }
   | { v: number; t: 'set_primary'; primary: PrimaryWeaponId }
   | { v: number; t: 'start_match' }

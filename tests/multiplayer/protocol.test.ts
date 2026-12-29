@@ -481,6 +481,75 @@ describe('Production multiplayer protocol tests', () => {
     }
   });
 
+  it('limits team actions to the TDM host, preserves a ready split and synchronizes shuffles', async () => {
+    const srv = createRushpointServer({ mode: 'online', host: '127.0.0.1', port: 0 });
+    const { port } = await srv.start();
+    const url = `ws://127.0.0.1:${port}/ws`;
+    const clients: TestClient[] = [];
+    const v = PROTOCOL_VERSION;
+    try {
+      const host = await connectClient(url, 'Host');
+      clients.push(host);
+      const created = host.waitFor(m => m.t === 'joined');
+      host.send({ v, t: 'create_room', name: host.name, teamSize: 4 });
+      await created;
+      const code = host.room!.code;
+      for (const name of ['A', 'B', 'C']) {
+        const guest = await connectClient(url, name);
+        clients.push(guest);
+        const joined = guest.waitFor(m => m.t === 'joined');
+        guest.send({ v, t: 'join_room', name, code });
+        await joined;
+      }
+      const actions = ['auto_balance', 'shuffle_teams'] as const;
+      const split = (r: RoomStatePayload) => r.players.map(p => p.team).join('');
+      const sync = (check: (r: RoomStatePayload) => boolean) =>
+        Promise.all(clients.map(c => c.waitFor(m => m.t === 'room_state' && check(m.room))));
+      for (const t of actions) {
+        const denied = clients[1].waitFor(m => m.t === 'error' && m.code === 'NOT_OWNER');
+        clients[1].send({ v, t });
+        await denied;
+      }
+      const uneven = sync(r => split(r) === '0001');
+      clients[1].send({ v, t: 'switch_team', team: 0 });
+      await uneven;
+      const even = sync(r => split(r) === '0011');
+      host.send({ v, t: 'auto_balance' });
+      await even;
+      const ready = sync(r => r.players.every(p => p.ready));
+      for (const c of clients) c.send({ v, t: 'set_ready', ready: true });
+      await ready;
+      const unchanged = host.waitFor(m => m.t === 'room_state' && !!m.room.notice?.includes('already balanced'));
+      host.send({ v, t: 'auto_balance' });
+      await unchanged;
+      assert.equal(split(host.room!), '0011');
+      assert.ok(host.room!.players.every(p => p.ready));
+      for (let i = 0; i < 3; i++) {
+        const previous = split(host.room!);
+        const shuffled = sync(r => split(r) !== previous && r.players.every(p => !p.ready));
+        host.send({ v, t: 'shuffle_teams' });
+        await shuffled;
+        assert.ok(clients.every(c => split(c.room!) === split(host.room!)));
+        assert.equal(host.room!.players.filter(p => p.team === 0).length, 2);
+      }
+      const ffa = sync(r => r.mode === 'ffa');
+      host.send({ v, t: 'set_mode', mode: 'ffa' });
+      await ffa;
+      const hostReady = sync(r => r.players[0].ready);
+      host.send({ v, t: 'set_ready', ready: true });
+      await hostReady;
+      for (const t of actions) {
+        const invalid = host.waitFor(m => m.t === 'error' && m.code === 'INVALID_MODE');
+        host.send({ v, t });
+        await invalid;
+        assert.ok(host.room!.players[0].ready);
+      }
+    } finally {
+      await Promise.all(clients.map(c => c.close()));
+      await srv.stop();
+    }
+  });
+
   it('rejects 9th player from 4v4 room', async () => {
     const srv = createRushpointServer({ mode: 'lan', port: 0, maxRooms: 1, clientDistDir: path.resolve(process.cwd(), 'dist', 'client') });
     const { port } = await srv.start();

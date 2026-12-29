@@ -953,11 +953,12 @@ class RushpointApp {
     const team1 = room.players.filter((p) => p.team === 1);
     const inviteUrl = this.getInviteUrl(room.code);
     const allReady = room.players.every((p) => p.ready);
+    const connected = room.players.filter(p => p.connected).length;
     const canStart = isFfa
-      ? isOwner && room.players.length >= 2 && room.players.length <= 8 && room.players.every((p) => p.connected) && allReady
+      ? isOwner && room.players.length >= 2 && room.players.length <= 8 && connected === room.players.length && allReady
       : isOwner &&
         room.players.length === room.teamSize * 2 &&
-        room.players.every((p) => p.connected) &&
+        connected === room.players.length &&
         team0.length === room.teamSize &&
         team1.length === room.teamSize &&
         allReady;
@@ -1080,13 +1081,18 @@ class RushpointApp {
                 }</div>
               </div>
             </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <div class="lobby-actions">
               <button class="mode-badge" id="btn-lobby-mode-info" type="button" style="min-height:36px;">
                 <span class="mode-dot ${this.serverInfo.mode === 'lan' ? '' : 'online'}"></span>
                 ${this.serverInfo.mode === 'lan' ? 'LAN' : 'ONLINE'}
               </button>
               <button class="btn btn-sm" id="btn-lobby-settings" type="button">Settings</button>
-              ${!isFfa && isOwner && room.phase === 'lobby' ? `<button class="btn btn-sm" id="btn-auto-balance" type="button">Auto-Balance</button>` : ''}
+              ${!isFfa && isOwner && room.phase === 'lobby' ? `
+                <button class="btn btn-sm" id="btn-auto-balance" type="button" ${room.players.length < 2 ? 'disabled' : ''}
+                  title="Even out team sizes with the fewest moves">Auto-Balance</button>
+                <button class="btn btn-sm" id="btn-shuffle-teams" type="button" ${connected < 2 ? 'disabled' : ''}
+                  title="${connected < 2 ? 'Needs two connected players' : connected === 2 ? 'Swap sides or split the two players' : 'Randomize teammates and keep teams even'}">Shuffle Teams</button>
+              ` : ''}
               <button class="btn btn-sm" id="btn-leave-room" type="button">Leave</button>
             </div>
           </div>
@@ -1123,7 +1129,7 @@ class RushpointApp {
               </div>
             </div>
 
-            <div style="display:flex;flex-direction:column;gap:8px;">
+            <div class="lobby-options">
               <div>
                 <span class="field-label">Mode ${isOwner ? '' : '(Host chooses)'}</span>
                 <div class="mode-strip" style="margin-top:0;">
@@ -1230,6 +1236,9 @@ class RushpointApp {
     });
     document.getElementById('btn-auto-balance')?.addEventListener('click', () => {
       this.network.send({ v: PROTOCOL_VERSION, t: 'auto_balance' });
+    });
+    document.getElementById('btn-shuffle-teams')?.addEventListener('click', () => {
+      this.network.send({ v: PROTOCOL_VERSION, t: 'shuffle_teams' });
     });
     document.getElementById('btn-toggle-ff')?.addEventListener('click', () => {
       this.network.send({ v: PROTOCOL_VERSION, t: 'set_friendly_fire', enabled: !room.friendlyFire });

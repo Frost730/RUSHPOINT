@@ -551,6 +551,13 @@ input[type='text'] {
   padding-bottom: 9px;
 }
 
+.lobby-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
 .lobby-code-box {
   display: flex;
   align-items: center;
@@ -747,6 +754,12 @@ input[type='text'] {
   grid-template-columns: 1.55fr 1fr;
   gap: 12px;
   align-items: end;
+}
+
+.lobby-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
 .lobby-controls .menu-preview-list {
@@ -1839,9 +1852,10 @@ body.touch-active .kf-item svg { width: 25px; height: 13px; }
     padding-bottom: 4px;
     gap: 6px;
   }
+  .lobby-actions { gap: 5px; }
   .lobby-header .btn-sm,
   .lobby-header .mode-badge {
-    min-height: 24px;
+    min-height: 32px;
     padding: 1px 7px;
     font-size: 10px;
   }
@@ -1891,7 +1905,7 @@ body.touch-active .kf-item svg { width: 25px; height: 13px; }
     align-items: start;
   }
   .lobby-controls .field-label { font-size: 9px; margin-bottom: 1px; line-height: 1.05; }
-  .lobby-controls > div:last-child > div { margin-top: 3px !important; }
+  .lobby-options { gap: 4px; }
   .lobby-controls .menu-preview-list { gap: 3px; margin-top: 2px !important; }
   .lobby-controls .map-card img { height: 24px; }
   .lobby-controls .map-card-meta { padding: 1px 4px; }

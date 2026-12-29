@@ -143,6 +143,7 @@ export function parseClientMessage(raw: unknown): { ok: true; msg: ClientMessage
 
     case 'leave_room':
     case 'auto_balance':
+    case 'shuffle_teams':
     case 'start_match':
     case 'rematch':
     case 'change_map':
