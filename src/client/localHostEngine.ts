@@ -65,6 +65,13 @@ export class LocalHostEngine {
   private tickFrame: number | null = null;
   private nextTickAt = 0;
   private stopped = true;
+  private paused = false;
+
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    this.nextTickAt = performance.now() + TICK_MS;
+  }
   private lastMetaSig = '';
   private loopbackSink: ((data: string) => void) | null = null;
 
@@ -370,7 +377,7 @@ export class LocalHostEngine {
           hostName: owner?.name ?? 'Host',
           mapId: room.mapId,
           mode: room.gameMode,
-          players: room.players.size,
+          players: room.humanCount,
           maxPlayers: room.gameMode === 'ffa' ? 8 : room.teamSize * 2,
           phase: room.phase,
         };
@@ -407,6 +414,10 @@ export class LocalHostEngine {
   private advanceTicks(): void {
     const now = performance.now();
     if (this.stopped || now < this.nextTickAt) return;
+    if (this.paused) {
+      this.nextTickAt = now + TICK_MS;
+      return;
+    }
     for (let step = 0; step < 2 && now >= this.nextTickAt; step++) {
       this.nextTickAt += TICK_MS;
       this.roomManager.tickAll();

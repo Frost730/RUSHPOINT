@@ -26,6 +26,10 @@ import { CombatHud, friendlyHit } from './combatHud.js';
 import { controlButton, RoundHud } from './roundHud.js';
 import { escapeHtml, liveBoard, matchGoal, modeLabel, resultScreen } from './matchUi.js';
 import { GameEngine, type HudFrameData } from './engine.js';
+import { bindBotControls, botControls } from './botLobby.js';
+import type { LocalHostEngine } from './localHostEngine.js';
+import type { TrainingView } from './trainingView.js';
+import type { TargetMode } from './trainingRange.js';
 import { FRAME_LIMITS, parseFrameLimit, powerMode, type PowerMode } from './framePacing.js';
 import { preloadMapTextures } from './materials.js';
 import { NetworkClient } from './network.js';
@@ -58,6 +62,8 @@ class RushpointApp {
   private settings: UserSettings;
   private network: NetworkClient;
   private engine: GameEngine | null = null;
+  private training: TrainingView | null = null;
+  private offlineHost: LocalHostEngine | null = null;
 
   private serverInfoLoaded = false;
   private readonly isAndroidApp = Boolean(
@@ -174,6 +180,7 @@ class RushpointApp {
 
     this.network = new NetworkClient({
       onStatus: (status, info) => {
+        if (this.training) return;
         if (status === 'reconnecting' && info) {
           this.showToast(info, 'info', 4000);
         } else if (status === 'disconnected' && (this.room || this.restoringSession) && info) {
@@ -181,7 +188,7 @@ class RushpointApp {
           this.showToast(info, 'error', 6000);
         }
       },
-      onMessage: (msg) => this.handleServerMessage(msg),
+      onMessage: (msg) => { if (!this.training) this.handleServerMessage(msg); },
       onRtt: (rtt) => this.patchLobbyPing(rtt),
     });
 
@@ -284,6 +291,12 @@ class RushpointApp {
         this.renderSettings();
       }
     });
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden || this.screen !== 'playing' || !(this.training || this.offlineHost) || this.showPauseMenu) return;
+      this.showPauseMenu = true;
+      this.renderPauseMenu();
+      this.syncControlState();
+    });
     this.renderScreen();
   }
 
@@ -307,6 +320,13 @@ class RushpointApp {
       <div id="overlay-container"></div>
 
       <div class="hud-layer hidden" id="hud-layer">
+        <div class="range-stats" aria-label="Training statistics">
+          <span>Hits<b id="range-hits">0/0</b></span>
+          <span>Accuracy<b id="range-accuracy">0%</b></span>
+          <span>Headshots<b id="range-headshots">0</b></span>
+          <span>Damage<b id="range-damage">0</b></span>
+        </div>
+        <div class="range-badge">Range<small>Offline</small></div>
         <div class="hud-top-bar" id="hud-top-bar">
           <div class="hud-score cyan"><span id="hud-score-c-lbl">▲</span><b id="hud-score-c">0</b></div>
           <div class="hud-time"><b id="hud-clock">6:00</b><span id="hud-goal"></span></div>
@@ -536,7 +556,9 @@ class RushpointApp {
       !this.showHudEditor &&
       this.room !== null &&
       (this.room.phase === 'playing' || this.room.phase === 'sudden_death' || this.room.phase === 'countdown');
-    this.engine?.setControlsEnabled(enableControls, touch);
+    const offlinePaused = !!this.offlineHost && this.screen === 'playing' && !enableControls;
+    this.offlineHost?.setPaused(offlinePaused);
+    this.engine?.setControlsEnabled(enableControls, touch, offlinePaused);
     this.engine?.audio.setAmbience(enableControls && this.settings.mapAmbience ? this.room!.mapId : null);
     if (this.nativeHost) {
       this.gyroEligible = this.gyroAvailable && enableControls && touch && this.settings.gyroMode !== 'off';
@@ -694,18 +716,20 @@ class RushpointApp {
         this.restoringSession = false;
         this.selfId = msg.selfId;
         this.room = msg.room;
-        this.network.setReconnectAuth(msg.room.code, msg.reconnectToken);
-        saveSession({
-          roomCode: msg.room.code,
-          token: msg.reconnectToken,
-          mode: msg.mode,
-          nickname: this.settings.nickname,
-        });
+        if (!this.offlineHost) {
+          this.network.setReconnectAuth(msg.room.code, msg.reconnectToken);
+          saveSession({
+            roomCode: msg.room.code,
+            token: msg.reconnectToken,
+            mode: msg.mode,
+            nickname: this.settings.nickname,
+          });
+        }
         this.resetMatchHud();
         this.engine?.resetInputStream();
         this.engine?.syncRoomState(msg.room, this.selfId);
         // Strip ?room= query param after joining cleanly
-        if (window.location.search.includes('room=')) {
+        if (!this.offlineHost && window.location.search.includes('room=')) {
           window.history.replaceState({}, '', window.location.pathname);
         }
         this.lastResult = null;
@@ -1141,6 +1165,8 @@ class RushpointApp {
     this.syncAndroidLanRefresh();
     this.renderModeBadge();
     this.hudLayer.classList.toggle('hidden', this.screen !== 'playing');
+    this.hudLayer.classList.toggle('in-range', !!this.training);
+    this.hudLayer.classList.toggle('endless', !!this.training?.endless);
     this.renderPauseMenu();
     this.renderScoreboard();
     this.syncControlState();
@@ -1286,6 +1312,17 @@ class RushpointApp {
               </div>
             `
             }
+            ${isJoinView ? '' : `
+              <div class="solo-actions">
+                <button class="btn range-entry" id="btn-bots" type="button">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="4"/><path d="M12 7V2m-2 0h4M8 11v4m8-4v4M9 18h6"/></svg>
+                  Offline Bots
+                </button>
+                <button class="btn range-entry" id="btn-training" type="button">
+                  <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/><path d="M12 1v6m0 10v6M1 12h6m10 0h6"/></svg>
+                  Training Range
+                </button>
+              </div>`}
           </div>
 
           ${rightColumn}
@@ -1294,6 +1331,8 @@ class RushpointApp {
     `;
 
     const nickInput = document.getElementById('input-nick') as HTMLInputElement;
+    document.getElementById('btn-bots')?.addEventListener('click', () => void this.enterBotMatch());
+    document.getElementById('btn-training')?.addEventListener('click', () => void this.enterTraining());
     nickInput.addEventListener('input', () => {
       this.settings.nickname = nickInput.value;
       saveSettings(this.settings);
@@ -1516,14 +1555,85 @@ class RushpointApp {
     }
   }
 
+  private async enterBotMatch(): Promise<void> {
+    if (!this.engine || this.menuBusy || this.restoringSession) return;
+    this.menuBusy = true;
+    this.engine.audio.unlock();
+    try {
+      const { LocalHostEngine } = await import('./localHostEngine.js');
+      if (this.screen !== 'menu') return;
+      this.network.close();
+      this.network.setReconnectAuth(null, null);
+      await this.stopAndroidHostIfActive();
+      // Private in-process host. No native listener, LAN discovery or online connection.
+      const host = new LocalHostEngine({ sendBatch() {}, closeClient() {} });
+      this.offlineHost = host;
+      this.showModePopover = false;
+      host.start();
+      this.network.setLoopbackTransport({
+        open: sink => host.openLoopback(sink),
+        send: raw => host.sendLoopback(raw),
+        close: () => host.closeLoopback(),
+      });
+      await this.network.connect();
+      this.network.send({
+        v: PROTOCOL_VERSION, t: 'create_room', name: sanitizeNickname(this.settings.nickname) ?? 'Player',
+        mode: 'tdm', teamSize: 2, primary: this.settings.primary, mapId: this.selectedMenuMap,
+      });
+      this.network.send({ v: PROTOCOL_VERSION, t: 'set_bots', count: 'fill', difficulty: 'normal' });
+    } catch (error) {
+      if (this.offlineHost) this.leaveRoom(false);
+      this.showToast('Unable to start offline play. ' + (error as Error).message, 'error');
+    } finally {
+      this.menuBusy = false;
+    }
+  }
+
+  private async enterTraining(): Promise<void> {
+    if (!this.engine || this.menuBusy || this.restoringSession) return;
+    const previous = this.training;
+    this.menuBusy = true;
+    this.engine.audio.unlock();
+    try {
+      const { TrainingView } = await import('./trainingView.js');
+      if (!previous && this.screen !== 'menu') return;
+      if (!previous) {
+        this.network.close();
+        await this.stopAndroidHostIfActive();
+      }
+      const range = new TrainingView(previous?.player.primary ?? this.settings.primary, event => this.handleServerMessage(event));
+      if (previous) {
+        range.mode = previous.mode;
+        range.endless = previous.endless;
+        previous.dispose();
+      }
+      this.training = range;
+      this.room = range.room.buildRoomState();
+      this.selfId = range.player.id;
+      this.showModePopover = this.showScoreboard = this.showPauseMenu = false;
+      this.resetMatchHud();
+      this.engine.scene.add(range.group);
+      this.engine.setTraining(range);
+      this.screen = 'playing';
+      this.renderScreen();
+      if (!this.isTouchActive()) this.engine.input.requestPointerLock();
+    } catch (error) {
+      if (this.training) this.leaveRoom(false);
+      this.showToast('Unable to open training range. ' + (error as Error).message, 'error');
+    } finally {
+      this.menuBusy = false;
+    }
+  }
+
   private renderLobby(room: RoomStatePayload): void {
     const me = room.players.find((p) => p.id === this.selfId);
     const isOwner = room.ownerId === this.selfId;
     const isFfa = room.mode === 'ffa';
     const team0 = room.players.filter((p) => p.team === 0);
     const team1 = room.players.filter((p) => p.team === 1);
-    const inviteUrl = this.getInviteUrl(room.code);
-    const allReady = room.players.every((p) => p.ready);
+    const solo = !!this.offlineHost;
+    const inviteUrl = solo ? '' : this.getInviteUrl(room.code);
+    const allReady = room.players.every(p => p.ready || (solo && p.id === this.selfId));
     const connected = room.players.filter(p => p.connected).length;
     const canStart = isFfa
       ? isOwner && room.players.length >= 2 && room.players.length <= 8 && connected === room.players.length && allReady
@@ -1534,6 +1644,7 @@ class RushpointApp {
         team1.length === room.teamSize &&
         allReady;
 
+    const startButton = `<button class="btn btn-primary" id="btn-start-match" ${canStart && room.phase === 'lobby' ? '' : 'disabled'} type="button">Start Match</button>`;
     const renderFfaRoster = () => {
       const sorted = [...room.players].sort((a, b) => a.id - b.id);
       const rows: string[] = [];
@@ -1543,8 +1654,8 @@ class RushpointApp {
           rows.push(`<div class="slot-row empty">Open slot (${i + 1}/8)</div>`);
         } else {
           const youTag = p.id === this.selfId ? ' <span style="opacity:.65;font-size:12px;">(You)</span>' : '';
-          const ownerTag = p.isOwner ? '<span class="pill pill-owner">HOST</span>' : '';
-          const statusTag = !p.connected
+          const ownerTag = !solo && p.isOwner ? '<span class="pill pill-owner">HOST</span>' : '';
+          const statusTag = solo ? '' : !p.connected
             ? `<span class="pill" style="background:rgba(224,82,82,.3);color:#ffb0b0;">${p.reconnectLeftSec ?? 0}s</span>`
             : room.phase === 'loading'
             ? `<span class="pill ${p.loaded ? 'pill-ready' : 'pill-wait'}">${p.loaded ? 'LOADED' : 'LOADING'}</span>`
@@ -1556,7 +1667,7 @@ class RushpointApp {
               <div class="slot-meta">
                 <span style="color:${pColor.hex};font-weight:600;">${pColor.name}</span>
                 <span>${room.ffaRandomWeapons ? 'RANDOM' : WEAPONS[p.primary].shortName}</span>
-                <span data-lobby-ping="${p.id}">${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
+                <span data-lobby-ping="${p.id}">${solo ? '' : p.bot ? 'AI' : p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
                 ${statusTag}
               </div>
             </div>
@@ -1582,8 +1693,8 @@ class RushpointApp {
           rows.push(`<div class="slot-row empty">Open slot (${i + 1}/${room.teamSize})</div>`);
         } else {
           const youTag = p.id === this.selfId ? ' <span style="opacity:.65;font-size:12px;">(You)</span>' : '';
-          const ownerTag = p.isOwner ? '<span class="pill pill-owner">HOST</span>' : '';
-          const statusTag = !p.connected
+          const ownerTag = !solo && p.isOwner ? '<span class="pill pill-owner">HOST</span>' : '';
+          const statusTag = solo ? '' : !p.connected
             ? `<span class="pill" style="background:rgba(224,82,82,.3);color:#ffb0b0;">${p.reconnectLeftSec ?? 0}s</span>`
             : room.phase === 'loading'
             ? `<span class="pill ${p.loaded ? 'pill-ready' : 'pill-wait'}">${p.loaded ? 'LOADED' : 'LOADING'}</span>`
@@ -1593,14 +1704,14 @@ class RushpointApp {
               <div class="slot-name">${ownerTag} ${escapeHtml(p.name)}${youTag}</div>
               <div class="slot-meta">
                 <span>${WEAPONS[p.primary].shortName}</span>
-                <span data-lobby-ping="${p.id}">${p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
+                <span data-lobby-ping="${p.id}">${solo ? '' : p.bot ? 'AI' : p.connected ? `${p.id === this.selfId && this.network.rttMs > 0 ? this.network.rttMs : p.ping}ms` : 'DC'}</span>
                 ${statusTag}
               </div>
             </div>
           `);
         }
       }
-      const canJoinTeam = me && me.team !== team && list.length < room.teamSize && room.phase === 'lobby';
+      const canJoinTeam = me && me.team !== team && (list.length < room.teamSize || list.some(p => p.bot)) && room.phase === 'lobby';
       return `
         <div class="team-col ${team === 0 ? 'cyan' : 'amber'}">
           <div class="team-col-head">
@@ -1636,12 +1747,12 @@ class RushpointApp {
 
     this.overlayContainer.innerHTML = `
       <div class="screen">
-        <div class="panel lobby-panel">
+        <div class="panel lobby-panel ${solo ? 'solo-lobby' : ''}">
           <div class="lobby-header">
             <div class="lobby-code-box">
               <div>
-                <div class="field-label" style="margin:0;">Room Code</div>
-                <div class="lobby-code">${room.code}</div>
+                <div class="field-label" style="margin:0;">${solo ? 'Offline' : 'Room Code'}</div>
+                <div class="lobby-code">${solo ? 'BOTS' : room.code}</div>
               </div>
               <div style="border-left:1px solid var(--navy-line);padding-left:12px;">
                 <div style="font-family:var(--font-display);font-size:20px;font-weight:700;">${escapeHtml(MAPS[room.mapId].name)}</div>
@@ -1653,13 +1764,13 @@ class RushpointApp {
               </div>
             </div>
             <div class="lobby-actions">
-              <button class="mode-badge" id="btn-lobby-mode-info" type="button" style="min-height:36px;">
+              ${solo ? '' : `<button class="mode-badge" id="btn-lobby-mode-info" type="button" style="min-height:36px;">
                 <span class="mode-dot ${this.serverInfo.mode === 'lan' ? '' : 'online'}"></span>
                 ${this.serverInfo.mode === 'lan' ? 'LAN' : 'ONLINE'}
-              </button>
+              </button>`}
               <button class="btn btn-sm" id="btn-lobby-settings" type="button">Settings</button>
               ${!isFfa && isOwner && room.phase === 'lobby' ? `
-                <button class="btn btn-sm" id="btn-auto-balance" type="button" ${room.players.length < 2 ? 'disabled' : ''}
+                <button class="btn btn-sm" ${solo ? 'hidden' : ''} id="btn-auto-balance" type="button" ${room.players.length < 2 ? 'disabled' : ''}
                   title="Even out team sizes with the fewest moves">Auto-Balance</button>
                 <button class="btn btn-sm" id="btn-shuffle-teams" type="button" ${connected < 2 ? 'disabled' : ''}
                   title="${connected < 2 ? 'Needs two connected players' : connected === 2 ? 'Swap sides or split the two players' : 'Randomize teammates and keep teams even'}">Shuffle Teams</button>
@@ -1670,7 +1781,10 @@ class RushpointApp {
 
           <div class="lobby-grid ${isFfa ? 'ffa' : ''}">
             ${isFfa ? renderFfaRoster() : `${renderTeamRows(team0, 0)}${renderTeamRows(team1, 1)}`}
-            <div class="invite-box">
+            ${solo ? `<div class="solo-settings">
+              ${botControls(room, isOwner, true)}
+              ${room.phase === 'loading' ? 'Loading arena…' : startButton}
+            </div>` : `<div class="invite-box">
               ${
                 inviteUrl
                   ? `<div class="qr-wrap">${renderQrSvg(inviteUrl)}</div>
@@ -1686,7 +1800,7 @@ class RushpointApp {
               <div style="font-size:11px;color:var(--ivory-muted);text-align:center;">
                 ${this.serverInfo.mode === 'lan' ? 'Code works only on this LAN host.' : 'Code works only on this Online host.'}
               </div>
-            </div>
+            </div>`}
           </div>
 
           <div class="lobby-controls">
@@ -1742,6 +1856,7 @@ class RushpointApp {
                       </div>
                     </div>`
               }
+              ${!solo && room.bots ? botControls(room, isOwner, false) : ''}
               <div>
                 <span class="field-label">Primary Loadout ${isFfa && room.ffaRandomWeapons ? '(Random active)' : ''}</span>
                 <div class="weapon-strip" style="margin-top:0;">
@@ -1768,7 +1883,7 @@ class RushpointApp {
             </div>
           </div>
 
-          <div class="lobby-footer">
+          ${solo ? '' : `<div class="lobby-footer">
             <div class="lobby-notice">${escapeHtml(
               room.notice ??
                 (room.phase === 'loading'
@@ -1791,11 +1906,11 @@ class RushpointApp {
               </button>
               ${
                 isOwner
-                  ? `<button class="btn btn-primary" id="btn-start-match" ${canStart ? '' : 'disabled'} type="button">Start Match</button>`
+                  ? startButton
                   : `<span style="font-size:13px;color:var(--ivory-muted);">Waiting for host to start</span>`
               }
             </div>
-          </div>
+          </div>`}
         </div>
       </div>
     `;
@@ -1822,12 +1937,16 @@ class RushpointApp {
     document.getElementById('btn-toggle-ffa-random')?.addEventListener('click', () => {
       this.network.send({ v: PROTOCOL_VERSION, t: 'set_ffa_random_weapons', enabled: !room.ffaRandomWeapons });
     });
-    document.getElementById('btn-toggle-ready')!.addEventListener('click', () => {
+    if (room.bots && isOwner) bindBotControls(this.overlayContainer, room.bots, settings => {
+      this.network.send({ v: PROTOCOL_VERSION, t: 'set_bots', ...settings });
+    });
+    document.getElementById('btn-toggle-ready')?.addEventListener('click', () => {
       this.engine?.audio.unlock();
       this.network.send({ v: PROTOCOL_VERSION, t: 'set_ready', ready: !(me?.ready ?? false) });
     });
     document.getElementById('btn-start-match')?.addEventListener('click', () => {
       this.engine?.audio.unlock();
+      if (solo) this.network.send({ v: PROTOCOL_VERSION, t: 'set_ready', ready: true });
       this.network.send({ v: PROTOCOL_VERSION, t: 'start_match' });
     });
 
@@ -1925,7 +2044,7 @@ class RushpointApp {
       this.scoreboardOverlay.classList.add('hidden');
       return;
     }
-    const markup = liveBoard(this.room, this.selfId, this.engine.liveStats,
+    const markup = this.training?.summary() ?? liveBoard(this.room, this.selfId, this.engine.liveStats,
       this.boardScores ?? this.room.scores, this.network.rttMs);
     if (this.boardMarkup !== markup) {
       this.scoreboardOverlay.innerHTML = this.boardMarkup = markup;
@@ -1939,11 +2058,11 @@ class RushpointApp {
       return;
     }
     this.pauseOverlay.classList.remove('hidden');
-    this.pauseOverlay.innerHTML = `
+    this.pauseOverlay.innerHTML = this.training?.menu() ?? `
       <div class="panel match-menu">
         <div class="match-kicker">${this.room ? modeLabel(this.room) + ' · ' + matchGoal(this.room) : 'Match menu'}</div>
         <h2>${this.room ? MAPS[this.room.mapId].name : 'Match menu'}</h2>
-        <p>${this.room?.phase === 'paused' ? 'Match paused' : 'The match continues while this menu is open.'}</p>
+        <p>${this.offlineHost || this.room?.phase === 'paused' ? 'Match paused' : 'The match continues while this menu is open.'}</p>
         <div style="display:flex;flex-direction:column;gap:10px;">
           <button class="btn btn-primary" id="btn-pause-resume" type="button">Resume</button>
           <button class="btn" id="btn-pause-settings" type="button">Settings</button>
@@ -1951,6 +2070,25 @@ class RushpointApp {
         </div>
       </div>
     `;
+    const range = this.training;
+    if (range) {
+      document.getElementById('btn-range-restart')!.addEventListener('click', () => void this.enterTraining());
+      this.pauseOverlay.querySelectorAll<HTMLButtonElement>('.range-row button').forEach(button => {
+        button.addEventListener('click', () => {
+          const { rangeWeapon, targetMode, rangeAmmo } = button.dataset;
+          if (targetMode) {
+            range.mode = targetMode as TargetMode;
+            range.positionTargets();
+          } else {
+            if (rangeAmmo) range.endless = rangeAmmo === 'endless';
+            range.equip((rangeWeapon as PrimaryWeaponId) ?? range.player.primary);
+            this.engine!.input.slot = 0;
+            this.hudLayer.classList.toggle('endless', range.endless);
+          }
+          this.renderPauseMenu();
+        });
+      });
+    }
     document.getElementById('btn-pause-resume')!.addEventListener('click', () => {
       this.showPauseMenu = false;
       this.renderPauseMenu();
@@ -2531,8 +2669,7 @@ class RushpointApp {
     });
   }
 
-  private leaveRoom(notifyServer = true): void {
-    this.restoringSession = false;
+  private leaveMultiplayer(notifyServer: boolean): void {
     if (notifyServer) this.network.send({ v: PROTOCOL_VERSION, t: 'leave_room' });
     this.network.setReconnectAuth(null, null);
     if (this.nativeHost?.isHosting()) {
@@ -2548,6 +2685,22 @@ class RushpointApp {
       }, 150);
     }
     clearSession();
+  }
+
+  private leaveRoom(notifyServer = true): void {
+    this.restoringSession = false;
+    if (this.training) {
+      this.training.dispose();
+      this.training = null;
+      this.engine?.setTraining(null, this.selectedMenuMap);
+    } else if (this.offlineHost) {
+      this.network.close();
+      this.network.setLoopbackTransport(null);
+      this.offlineHost.stop();
+      this.offlineHost = null;
+    } else {
+      this.leaveMultiplayer(notifyServer);
+    }
     this.room = null;
     this.lastResult = null;
     this.showPauseMenu = false;
@@ -2576,6 +2729,7 @@ class RushpointApp {
     }
     const now = performance.now();
     this.boardScores = d.scores;
+    this.training?.updateStats(this.hudLayer);
     if (this.room && this.engine) {
       this.roundHud.update(d, this.room, this.selfId, this.engine.liveStats, now);
     }
@@ -2583,7 +2737,7 @@ class RushpointApp {
     if (this.settings.showPerf) {
       const size = this.settings.adaptiveResolution ? ` · ${this.canvas.width}×${this.canvas.height}` : '';
       const power = this.powerMode === 'normal' ? '' : this.powerMode === 'saver' ? ' · Saver' : ' · Heat';
-      const perfStr = `${d.fps || '…'} FPS · ${d.ping} ms${size}${power}`;
+      const perfStr = `${d.fps || '…'} FPS${this.training || this.offlineHost ? '' : ' · ' + d.ping + ' ms'}${size}${power}`;
       if (this.lastPerf !== perfStr) { this.lastPerf = perfStr; refs.perf.textContent = perfStr; }
     }
     if (this.showScoreboard && now >= this.nextBoardUpdate) {

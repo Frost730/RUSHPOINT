@@ -1730,6 +1730,96 @@ body.touch-active .kf-item svg { width: 25px; height: 13px; }
   }
 }
 
+/* Solo range */
+.solo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.solo-actions .range-entry { padding-inline: 6px; white-space: nowrap; gap: 6px; }
+.range-entry {
+  width: 100%;
+  margin-top: 10px;
+  border-color: #41cde085;
+  background: linear-gradient(115deg, #124358, #102c42);
+  color: var(--ivory);
+}
+.range-entry svg { width: 23px; fill: none; stroke: var(--cyan); stroke-width: 1.8; }
+.solo-lobby .btn[hidden] { display: none; }
+.bot-options { display: grid; gap: 6px; align-content: center; }
+.bot-line, .bot-levels { display: flex; align-items: center; gap: 6px; }
+.bot-line .field-label { color: var(--cyan); margin: 0 auto 0 0; }
+.bot-line .chip { min-width: 36px; }
+.bot-levels .chip { flex: 1; text-transform: uppercase; }
+.bot-hint { font-size: 12px; color: var(--ivory-muted); }
+.solo-settings {
+  display: grid;
+  align-content: center;
+  gap: 12px;
+  padding: 10px;
+  border: 1px solid #41cde061;
+  border-radius: 10px;
+  background: linear-gradient(115deg, #124358, #102c42);
+}
+@media (max-height: 480px) {
+  .solo-settings { padding: 6px; gap: 8px; }
+  .solo-settings .btn { min-height: 34px; font-size: 14px; }
+  .solo-lobby .bot-options .chip { min-height: 32px; padding: 2px 4px; font-size: 12px; }
+  .solo-actions .range-entry svg { width: 18px; }
+}
+.range-stats, .range-badge,
+.in-range .hud-top-bar, .in-range .hud-hp,
+.endless #hud-ammo-num, .endless #hud-ammo-max { display: none; }
+.endless .hud-ammo-num::after { content: '∞'; font: bold 28px/0.8 sans-serif; color: var(--cyan); }
+.in-range .range-stats, .in-range .range-badge {
+  position: fixed;
+  top: calc(10px + var(--safe-top));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 50px;
+  background: linear-gradient(115deg, #102941fa, #09192beb);
+  border: 1px solid #bcecff42;
+  border-radius: 6px;
+  text-align: center;
+  font: 700 12px/1 var(--font-display);
+  font-variant-numeric: tabular-nums;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+  color: #b8cfdf;
+  z-index: 5;
+}
+.range-stats { left: 50%; transform: translateX(-50%); }
+.range-stats span { min-width: clamp(68px, 9vw, 102px); padding-inline: 4px; }
+.range-stats span + span { border-left: 1px solid #d9f7ff2b; }
+.range-stats b { display: block; color: var(--ivory); font-size: 22px; margin-top: 3px; }
+.range-stats #range-accuracy { color: var(--cyan); }
+.range-stats #range-headshots { color: #ffd072; }
+.in-range .range-badge { left: calc(18px + var(--safe-left)); flex-direction: column; width: 90px; color: var(--cyan); font-size: 19px; }
+.range-badge small { color: var(--ivory); font-size: 11px; margin-top: 3px; }
+body:not(.touch-active) .in-range .hud-perf { top: calc(66px + var(--safe-top)); }
+body.touch-active .range-badge { left: calc(20px + 52px * var(--btn-scale) + var(--safe-left)); width: 70px; }
+.range-menu { width: min(540px, 95vw); max-height: 100%; overflow: auto; }
+.range-menu h2 { font: 800 34px/1 var(--font-display); text-transform: uppercase; margin: 2px 0 16px; }
+.range-row { display: flex; align-items: center; margin-top: 10px; }
+.range-row > span { width: 76px; color: #c4d9e9; font: 700 14px var(--font-display); text-transform: uppercase; letter-spacing: .06em; }
+.range-row > div, .range-actions { display: flex; gap: 6px; flex: 1; }
+.range-row .chip, .range-actions .btn { flex: 1; padding: 4px 5px; min-height: 38px; font-size: 15px; }
+.range-menu p { color: var(--ivory-muted); font-size: 13px; line-height: 1.4; margin: 14px 0; }
+.range-actions { padding-top: 12px; border-top: 1px solid var(--navy-line); }
+.range-actions #btn-pause-leave { color: #ffa395; }
+@media (max-height: 480px), (max-width: 760px) {
+  .range-entry { min-height: 36px; font-size: 15px; margin-top: 7px; padding-inline: 10px; }
+  .in-range .range-stats, .in-range .range-badge { height: 46px; }
+  .range-stats span { font-size: 10px; min-width: clamp(57px, 9vw, 78px); }
+  .range-stats b { font-size: 18px; }
+  .range-menu h2 { font-size: 26px; margin-bottom: 8px; }
+  .range-menu p { font-size: 11px; margin: 8px 0; }
+  .range-row { margin-top: 6px; }
+  .range-row .chip, .range-actions .btn { min-height: 34px; font-size: 13px; }
+  .range-actions { padding-top: 8px; }
+}
+@media (max-width: 680px) {
+  body.touch-active .in-range .range-badge { display: none; }
+  body.touch-active .range-stats { left: 43%; }
+}
+
 /* Scoreboard, match menu and results */
 .match-board, .result-panel, .match-menu {
   border-radius: 9px;
@@ -2019,6 +2109,8 @@ body.touch-active .kf-item svg { width: 25px; height: 13px; }
   .slot-row { min-height: 24px; padding: 2px 6px; font-size: 11px; gap: 4px; }
   .slot-meta { font-size: 10px; gap: 4px; }
   .slot-meta > span:first-child { display: none; }
+  .solo-lobby .slot-meta > span:first-child { display: inline; }
+  .solo-lobby .slot-meta > span:empty { display: none; }
   .team-col .btn-sm { min-height: 22px; padding: 1px 6px; font-size: 10px; }
   .settings-panel {
     width: min(800px, calc(100vw - 24px));

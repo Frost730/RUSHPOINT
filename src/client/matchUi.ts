@@ -63,7 +63,7 @@ export function liveBoard(room: RoomStatePayload, self: number, stats: ReadonlyM
       <tbody>${rows.map((p, idx) => {
         const mine = p.id === self;
         const marker = ffa ? `#${idx + 1}` : marks[p.team];
-        const status = p.connected ? `${p.ping} ms` : `Offline${p.reconnectLeftSec ? ' ' + p.reconnectLeftSec + 's' : ''}`;
+        const status = p.bot ? 'BOT' : p.connected ? `${p.ping} ms` : `Offline${p.reconnectLeftSec ? ' ' + p.reconnectLeftSec + 's' : ''}`;
         return `<tr data-player="${p.id}" class="${mine ? 'own-row' : ''}">
           ${playerCell(p.name, mine, playerColor(room, p.id, p.team), marker)}
           <td class="board-weapon">${WEAPONS[p.primary].shortName}</td>

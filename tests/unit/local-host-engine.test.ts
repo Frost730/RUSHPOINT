@@ -62,6 +62,41 @@ test('host shares one fixed-step clock across frame and timer stalls', (t) => {
   assert.equal(ticks, 9);
 });
 
+test('Android LAN discovery advertises human seats while bots fill the roster and play', async () => {
+  const advertised: number[] = [];
+  const remote: ServerMessage[] = [];
+  const engine = new LocalHostEngine({
+    onMeta: (_, room) => { if (room) advertised.push(room.players); },
+    sendBatch: items => { for (const item of items) remote.push(JSON.parse(item.data)); },
+    closeClient() {},
+  });
+  const v = PROTOCOL_VERSION;
+  try {
+    engine.openLoopback(() => {});
+    engine.sendLoopback(JSON.stringify({ v, t: 'create_room', name: 'Host', teamSize: 2 }));
+    const [room] = engine.roomManager.rooms.values();
+    engine.sendLoopback(JSON.stringify({ v, t: 'set_bots', count: 'fill', difficulty: 'normal' }));
+    assert.equal(room.players.size, 4);
+    engine.handleRemoteOpen(1);
+    engine.handleRemoteMessage(1, JSON.stringify({ v, t: 'join_room', name: 'Guest', code: room.code }));
+    // Discovery publishes roster changes on the host clock, not in the join callback.
+    engine.start();
+    assert.deepEqual(advertised, [1, 2]);
+    engine.sendLoopback(JSON.stringify({ v, t: 'set_ready', ready: true }));
+    engine.handleRemoteMessage(1, JSON.stringify({ v, t: 'set_ready', ready: true }));
+    engine.sendLoopback(JSON.stringify({ v, t: 'start_match' }));
+    const loaded = JSON.stringify({ v, t: 'map_loaded', matchId: room.matchId });
+    engine.sendLoopback(loaded);
+    engine.handleRemoteMessage(1, loaded);
+    await flushMicrotasks();
+    assert.equal(room.phase, 'countdown');
+    assert.ok(remote.some(m => m.t === 'snapshot' && m.p.length === 4));
+    assert.ok(remote.every(m => m.t !== 'error'));
+  } finally {
+    engine.stop();
+  }
+});
+
 test('Android host ignores replaced remote events and delivers idle expiry to both players', async () => {
   const host: ServerMessage[] = [];
   const remote: ServerMessage[] = [];

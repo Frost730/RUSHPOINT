@@ -1,5 +1,6 @@
 import {
   PROTOCOL_VERSION,
+  FFA_MAX_PLAYERS,
   ROOM_CODE_ALPHABET,
   ROOM_CODE_LENGTH,
   MAX_PITCH,
@@ -156,6 +157,17 @@ export function parseClientMessage(raw: unknown): { ok: true; msg: ClientMessage
     case 'set_map':
       if (!isValidMapId(o.mapId)) return { ok: false, error: 'Invalid map selection.' };
       return { ok: true, msg: { v: PROTOCOL_VERSION, t, mapId: o.mapId } };
+
+    case 'set_bots': {
+      const { count, difficulty } = o;
+      if (difficulty !== 'easy' && difficulty !== 'normal' && difficulty !== 'hard') {
+        return { ok: false, error: 'Invalid bot difficulty.' };
+      }
+      if (count !== 'fill' && !(typeof count === 'number' && Number.isInteger(count) && count >= 0 && count < FFA_MAX_PLAYERS)) {
+        return { ok: false, error: 'Invalid bot count.' };
+      }
+      return { ok: true, msg: { v: PROTOCOL_VERSION, t, count, difficulty } };
+    }
 
     case 'set_team_size':
       if (!isValidTeamSize(o.teamSize)) return { ok: false, error: 'Invalid team size.' };

@@ -130,6 +130,13 @@ export function getCompiledMap(def: MapDefinition, teamSize: TeamSize): Compiled
   const cached = compiledCache.get(key);
   if (cached) return cached;
 
+  const compiled = compileMap(def, teamSize);
+  compiledCache.set(key, compiled);
+  return compiled;
+}
+
+// Local variants such as the practice lanes must not replace a multiplayer arena in the cache.
+export function compileMap(def: MapDefinition, teamSize: TeamSize): CompiledMap {
   const small = isSmallTeamSize(teamSize);
   const solidBoxes: AABB[] = [];
   const sightBoxes: AABB[] = [];
@@ -159,9 +166,7 @@ export function getCompiledMap(def: MapDefinition, teamSize: TeamSize): Compiled
     }
   }
 
-  const compiled: CompiledMap = { def, teamSize, solidBoxes, sightBoxes, ramps: def.ramps, rampTris };
-  compiledCache.set(key, compiled);
-  return compiled;
+  return { def, teamSize, solidBoxes, sightBoxes, ramps: def.ramps, rampTris };
 }
 
 export function sampleRampHeight(r: MapRamp, x: number, z: number): number | null {
