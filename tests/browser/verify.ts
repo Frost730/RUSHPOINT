@@ -188,10 +188,29 @@ async function main() {
     await desktop.waitForSelector('#btn-start-match:not([disabled])', { timeout: 8000 });
     await desktop.click('#btn-start-match');
 
-    // Wait for HUD & 3s countdown to complete
-    await desktop.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 });
-    await phone.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 });
+    // Tap the mouse and left trigger, and keep the right trigger held across GO.
+    // Neither a queued press nor a held automatic rifle should spend ammo.
+    const room = srv.roomManager.rooms.get(roomCode)!;
+    await Promise.all([
+      desktop.waitForSelector('#hud-layer:not(.hidden)', { timeout: 10000 }).then(() => desktop.mouse.click(640, 360)),
+      phone.waitForSelector('#touch-layer:not(.hidden)', { timeout: 10000 }).then(() => phone.evaluate(() => {
+        const left = document.getElementById('touch-fire-left')!;
+        left.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 41 }));
+        left.dispatchEvent(new PointerEvent('pointerup', { pointerId: 41 }));
+        document.getElementById('touch-fire-right')!.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 42 }));
+      })),
+    ]);
+    if (room.phase !== 'countdown') throw new Error('Missed countdown for spawn fire test');
     await sleep(3900);
+    await phone.evaluate(() => {
+      document.getElementById('touch-fire-right')!.dispatchEvent(new PointerEvent('pointerup', { pointerId: 42 }));
+    });
+    for (const player of room.players.values()) {
+      if (!player.lastRecvSeq || player.shotSeq || player.input.fEdge) {
+        throw new Error(`Unexpected opening input for ${player.name}: seq=${player.lastRecvSeq}, shots=${player.shotSeq}, fire=${player.input.fEdge}`);
+      }
+    }
+    console.log('Countdown taps and holds did not fire on spawn.');
 
     await desktop.waitForSelector('#hud-goal');
     if (await desktop.textContent('#hud-goal') !== 'First to 10') throw new Error('Incorrect 1v1 target');
@@ -262,7 +281,6 @@ async function main() {
     console.log('First and repeated shots verified without shader links.');
 
     // Verify MULTI-TOUCH simultaneous movement (pointerId 1 on left joystick) + aim & fire (pointerId 2 on right fire btn dragging!)
-    const room = srv.roomManager.rooms.get(roomCode)!;
     const phonePlayer = Array.from(room.players.values()).find((p) => p.name === 'PhoneGuest')!;
     const beforeX = phonePlayer.move.x;
     const beforeZ = phonePlayer.move.z;

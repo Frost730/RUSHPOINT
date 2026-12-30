@@ -45,6 +45,7 @@ export class InputController {
   private onMenuToggle: () => void;
   private onPointerLockChange: (locked: boolean) => void;
   private onFirstGesture: () => void;
+  private canStartFire: () => boolean;
   private onFirePress: () => void;
 
   private active = false;
@@ -77,6 +78,7 @@ export class InputController {
   private lookLastY = 0;
 
   private fireRightPointerId: number | null = null;
+  private fireRightHeld = false;
   private fireRightLastX = 0;
   private fireRightLastY = 0;
 
@@ -109,6 +111,7 @@ export class InputController {
     onMenuToggle: () => void;
     onPointerLockChange: (locked: boolean) => void;
     onFirstGesture: () => void;
+    canStartFire: () => boolean;
     onFirePress: () => void;
   }) {
     this.canvas = opts.canvas;
@@ -117,6 +120,7 @@ export class InputController {
     this.onMenuToggle = opts.onMenuToggle;
     this.onPointerLockChange = opts.onPointerLockChange;
     this.onFirstGesture = opts.onFirstGesture;
+    this.canStartFire = opts.canStartFire;
     this.onFirePress = opts.onFirePress;
 
     this.bindDesktopEvents();
@@ -252,8 +256,13 @@ export class InputController {
       this.fireRightPointerId = e.pointerId;
       this.fireRightLastX = e.clientX;
       this.fireRightLastY = e.clientY;
-      this.pressFire();
-      els.fireRightBtn.classList.add('pressed');
+      // A countdown drag can aim. Only a press begun during play can fire,
+      // even if the same finger stays down across the start of the round.
+      this.fireRightHeld = this.canStartFire();
+      if (this.fireRightHeld) {
+        this.pressFire();
+        els.fireRightBtn.classList.add('pressed');
+      }
       try { els.fireRightBtn.setPointerCapture?.(e.pointerId); } catch { /* noop */ }
     });
     add(els.fireRightBtn, 'pointermove', (ev) => {
@@ -270,6 +279,7 @@ export class InputController {
       const e = ev as PointerEvent;
       if (e.pointerId !== this.fireRightPointerId) return;
       this.fireRightPointerId = null;
+      this.fireRightHeld = false;
       els.fireRightBtn.classList.remove('pressed');
     };
     add(els.fireRightBtn, 'pointerup', endFireRight);
@@ -283,6 +293,7 @@ export class InputController {
       e.preventDefault();
       e.stopPropagation();
       this.onFirstGesture();
+      if (!this.canStartFire()) return;
       this.fireLeftPointerId = e.pointerId;
       this.pressFire();
       els.fireLeftBtn.classList.add('pressed');
@@ -505,7 +516,7 @@ export class InputController {
       if (!this.pointerLocked && !this.pointerLockUnsupported) {
         this.requestPointerLock();
       }
-      if (e.button === 0) {
+      if (e.button === 0 && this.canStartFire()) {
         this.mouseFire = true;
         this.pressFire();
       } else if (e.button === 2) {
@@ -676,6 +687,7 @@ export class InputController {
     this.joySprint = false;
     this.lookPointerId = null;
     this.fireRightPointerId = null;
+    this.fireRightHeld = false;
     this.fireLeftPointerId = null;
     this.aimPointerId = null;
     this.touchAds = false;
@@ -724,7 +736,7 @@ export class InputController {
     if (this.keys.has('Space')) flags |= INPUT_JUMP;
     if (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.joySprint) flags |= INPUT_SPRINT;
     if (this.keys.has('KeyC') || this.keys.has('ControlLeft') || this.touchCrouch) flags |= INPUT_CROUCH;
-    if (this.mouseFire || this.fireRightPointerId !== null || this.fireLeftPointerId !== null) flags |= INPUT_FIRE;
+    if (this.mouseFire || this.fireRightHeld || this.fireLeftPointerId !== null) flags |= INPUT_FIRE;
     if (this.mouseAds || this.touchAds) flags |= INPUT_ADS;
     if (this.keys.has('KeyR')) flags |= INPUT_RELOAD;
 

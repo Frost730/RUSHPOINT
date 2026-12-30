@@ -16,6 +16,7 @@ import {
   PF_RELOADING,
   PF_SPRINT,
   PROTOCOL_VERSION,
+  RESPAWN_DELAY_SEC,
   SERVER_DT,
   SERVER_TICK_RATE,
   SNAPSHOT_RATE,
@@ -195,6 +196,7 @@ export class GameEngine {
   private lastCamFootY = 0;
   private selfHp = 100;
   private selfAlive = true;
+  private awaitingSpawnFrame = false;
   private selfAmmo = 30;
   private selfMaxAmmo = 30;
   private selfWeapon: WeaponId = 'carbine';
@@ -347,9 +349,10 @@ export class GameEngine {
       onMenuToggle: opts.onMenuToggle,
       onPointerLockChange: opts.onPointerLockChange,
       onFirstGesture: () => this.audio.unlock(),
+      canStartFire: () => this.inMatchMode && this.canAct() && !this.awaitingSpawnFrame,
       onFirePress: () => {
         // Dispatch inside the input event, even when the next frame is capped or late.
-        if (this.inMatchMode && this.canAct()) this.sendPendingActions(this.input.sample(), performance.now());
+        this.sendPendingActions(this.input.sample(), performance.now());
       },
     });
 
@@ -944,6 +947,7 @@ export class GameEngine {
           this.input.clearInputs(true);
         } else if (!wasAlive && alive) {
           // Fresh spawn/respawn — snap cleanly to server spawn & facing!
+          this.awaitingSpawnFrame = deaths > 0;
           this.selfMove.x = x;
           this.selfMove.y = y;
           this.selfMove.z = z;
@@ -1085,6 +1089,14 @@ export class GameEngine {
   }
 
   onElimination(killerId: number, victimId: number): void {
+    if (victimId === this.selfId) {
+      // The kill feed can arrive a tick before the first dead snapshot.
+      this.selfAlive = false;
+      this.selfHp = 0;
+      this.selfProtected = false;
+      this.selfRespawnSec = RESPAWN_DELAY_SEC;
+      this.input.clearInputs(true);
+    }
     const victim = this.actors.get(victimId);
     const hit = victim?.samples.at(-1);
     const source = killerId === this.selfId ? this.selfMove : this.actors.get(killerId)?.samples.at(-1);
@@ -1201,6 +1213,7 @@ export class GameEngine {
       actionOnly: true,
       seq: ++this.inputSeq,
       jEdge: this.lastJumpEdgeSent,
+      seenTick: this.lastSeenServerTick,
       rTick: this.getRenderedServerTick(nowMs),
     })) return;
     if (fire) this.selfFireSprintTimer = 0.09;
@@ -1345,6 +1358,7 @@ export class GameEngine {
           rEdge: sampledNow.rEdge,
           fEdge: sampledNow.fEdge,
           slot: sampledNow.slot,
+          seenTick: this.lastSeenServerTick,
           rTick: this.getRenderedServerTick(nowMs),
         });
 
@@ -1669,6 +1683,8 @@ export class GameEngine {
       mode: this.gameMode,
       selfKills: this.liveStats.get(this.selfId)?.kills ?? 0,
     });
+    // Do not arm Fire while the last frame of the respawn timer is visible.
+    this.awaitingSpawnFrame = false;
   };
 
   dispose(): void {
