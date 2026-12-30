@@ -1,5 +1,6 @@
 import { PING_INTERVAL_MS, PROTOCOL_VERSION } from '../shared/constants.js';
 import type { ClientMessage, ServerMessage } from '../shared/types.js';
+import type { OfflineHost } from './offlineHost.js';
 
 export type ConnStatus = 'disconnected' | 'connecting' | 'connected' | 'reconnecting';
 
@@ -22,10 +23,22 @@ export class NetworkClient {
   private reconnectAttempt = 0;
   private manualClose = false;
   private reconnectAuth: { code: string; token: string } | null = null;
+  private local: OfflineHost | null = null;
   rttMs = 0;
 
   constructor(cb: NetworkCallbacks) {
     this.cb = cb;
+  }
+
+  get offlineHost(): OfflineHost | null {
+    return this.local;
+  }
+
+  playOffline(host: OfflineHost): void {
+    this.close();
+    this.setReconnectAuth(null, null);
+    this.rttMs = 0;
+    this.local = host;
   }
 
   getWsUrl(): string {
@@ -50,6 +63,7 @@ export class NetworkClient {
   }
 
   connect(): Promise<void> {
+    if (this.local) return Promise.resolve();
     this.manualClose = false;
     this.cancelReconnect();
     if (this.ws?.readyState === WebSocket.OPEN) return Promise.resolve();
@@ -148,6 +162,7 @@ export class NetworkClient {
   }
 
   send(msg: ClientMessage): boolean {
+    if (this.local) return this.local.send(msg);
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     try {
       this.ws.send(JSON.stringify(msg));
@@ -158,6 +173,8 @@ export class NetworkClient {
   }
 
   close(): void {
+    this.local?.stop();
+    this.local = null;
     this.manualClose = true;
     this.cancelReconnect();
     this.connecting = null;

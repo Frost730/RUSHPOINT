@@ -550,6 +550,42 @@ describe('Production multiplayer protocol tests', () => {
     }
   });
 
+  it('lets humans join a bot-filled lobby and synchronizes host-only bot changes', async () => {
+    const srv = createRushpointServer({ mode: 'lan', host: '127.0.0.1', port: 0 });
+    const { port } = await srv.start();
+    const url = `ws://127.0.0.1:${port}/ws`;
+    const clients: TestClient[] = [];
+    const v = PROTOCOL_VERSION;
+    try {
+      const host = await connectClient(url, 'Host');
+      clients.push(host);
+      const created = host.waitFor(m => m.t === 'joined');
+      host.send({ v, t: 'create_room', name: host.name, teamSize: 2 });
+      await created;
+      const filled = host.waitFor(m => m.t === 'room_state' && m.room.players.filter(p => p.bot).length === 3);
+      host.send({ v, t: 'set_bots', count: 'fill', difficulty: 'easy' });
+      await filled;
+      const guest = await connectClient(url, 'Guest');
+      clients.push(guest);
+      const joined = Promise.all(clients.map(c => c.waitFor(m =>
+        m.t === 'room_state' && m.room.players.filter(p => p.bot).length === 2)));
+      guest.send({ v, t: 'join_room', name: guest.name, code: host.room!.code });
+      await joined;
+      assert.deepEqual(host.room!.players, guest.room!.players);
+      assert.equal(guest.room!.bots?.difficulty, 'easy');
+      const denied = guest.waitFor(m => m.t === 'error' && m.code === 'NOT_OWNER');
+      guest.send({ v, t: 'set_bots', count: 0, difficulty: 'hard' });
+      await denied;
+      const disabled = Promise.all(clients.map(c => c.waitFor(m =>
+        m.t === 'room_state' && m.room.players.length === 2 && m.room.players.every(p => !p.bot))));
+      host.send({ v, t: 'set_bots', count: 0, difficulty: 'normal' });
+      await disabled;
+    } finally {
+      await Promise.all(clients.map(c => c.close()));
+      await srv.stop();
+    }
+  });
+
   it('rejects 9th player from 4v4 room', async () => {
     const srv = createRushpointServer({ mode: 'lan', port: 0, maxRooms: 1, clientDistDir: path.resolve(process.cwd(), 'dist', 'client') });
     const { port } = await srv.start();

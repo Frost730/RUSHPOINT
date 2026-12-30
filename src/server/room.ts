@@ -45,6 +45,7 @@ import {
   wrapAngle,
 } from '../shared/constants.js';
 import { MAPS, isSmallTeamSize } from '../shared/maps/index.js';
+import { BotController } from './bots.js';
 import { findFfaStarts } from './ffaSpawns.js';
 import { arrangeLobbyTeams } from './lobbyTeams.js';
 import {
@@ -61,6 +62,7 @@ import {
   type PlayerHitResult,
 } from '../shared/physics.js';
 import type {
+  BotSettings,
   ClientMessage,
   ForfeitCause,
   GameMode,
@@ -141,6 +143,7 @@ interface PendingInput {
 }
 
 export interface ServerPlayer {
+  bot?: BotController;
   id: number;
   name: string;
   team: TeamId;
@@ -239,7 +242,49 @@ function generateReconnectToken(): string {
   return hex;
 }
 
+export interface PracticeCourse {
+  map: CompiledMap;
+  endless: boolean;
+  targets: { x: number; z: number; lastHitTick: number }[];
+}
+
 export class GameRoom {
+  private practice?: PracticeCourse;
+  private bots: BotSettings = { count: 0, difficulty: 'normal' };
+
+  get humanCount(): number {
+    let count = 0;
+    for (const p of this.players.values()) if (!p.bot) count++;
+    return count;
+  }
+
+  private hasConnectedHuman(): boolean {
+    for (const p of this.players.values()) if (!p.bot && p.connected) return true;
+    return false;
+  }
+
+  // Only rebuild on lobby roster/size changes. A disconnected human still owns a seat.
+  private clearBots(): void {
+    for (const p of this.players.values()) if (p.bot) this.players.delete(p.id);
+  }
+
+  private fillBots(): void {
+    const capacity = this.gameMode === 'ffa' ? FFA_MAX_PLAYERS : this.teamSize * 2;
+    const count = Math.min(capacity - this.humanCount, this.bots.count === 'fill' ? capacity : this.bots.count);
+    if (this.players.size === this.humanCount + count) return;
+    this.clearBots();
+    const names = new Set([...this.players.values()].map(p => p.name.toLowerCase()));
+    const callsigns = ['Echo', 'Jett', 'Flint', 'Nova', 'Rook', 'Dash', 'Iris'];
+    for (let i = 0; i < count; i++) {
+      const base = '[BOT] ' + callsigns[i];
+      let name = base;
+      for (let suffix = 2; names.has(name.toLowerCase()); suffix++) name = base + suffix;
+      const bot = this.createPlayer(null, name, PRIMARY_WEAPONS[i % PRIMARY_WEAPONS.length]);
+      bot.bot = new BotController();
+      bot.ready = true;
+      this.players.set(bot.id, bot);
+    }
+  }
   readonly code: string;
   readonly mode: ServerMode;
   readonly telemetry: RoomTelemetry;
@@ -299,6 +344,18 @@ export class GameRoom {
 
   private isRandomWeaponsActive(): boolean {
     return this.gameMode === 'ffa' && this.ffaRandomWeapons;
+  }
+
+  // Only the in-process training session can call this. There is no
+  // network message or public room option for the range.
+  startPractice(course: PracticeCourse): void {
+    const player = this.players.get(this.ownerId);
+    if (!player || this.players.size !== 1 || this.phase !== 'lobby') throw new Error('Expected a solo lobby');
+    this.practice = course;
+    this.compiledMap = course.map;
+    this.applySpawnPoint(player, course.map.def.spawns[0]);
+    player.spawnProtectTimer = 0;
+    this.phase = 'playing';
   }
 
   private pickRandomPrimary(exclude?: PrimaryWeaponId): PrimaryWeaponId {
@@ -394,6 +451,7 @@ export class GameRoom {
         colorIndex: p.colorIndex,
         ready: p.ready,
         isOwner: p.id === this.ownerId,
+        bot: p.bot ? true : undefined,
         ping: Math.round(p.ping),
         primary: p.pendingPrimary,
         connected: p.connected,
@@ -405,6 +463,7 @@ export class GameRoom {
 
     return {
       code: this.code,
+      bots: { ...this.bots },
       mode: this.gameMode,
       mapId: this.mapId,
       teamSize: this.teamSize,
@@ -430,7 +489,7 @@ export class GameRoom {
 
   private resetAllReady(): void {
     for (const p of this.players.values()) {
-      p.ready = false;
+      p.ready = !!p.bot;
     }
   }
 
@@ -461,7 +520,7 @@ export class GameRoom {
       };
     }
     const maxTotal = this.gameMode === 'ffa' ? FFA_MAX_PLAYERS : this.teamSize * 2;
-    if (this.players.size >= maxTotal) {
+    if (this.humanCount >= maxTotal) {
       return {
         ok: false,
         code: 'ROOM_FULL',
@@ -473,7 +532,7 @@ export class GameRoom {
     }
     const lowerName = name.toLowerCase();
     for (const existing of this.players.values()) {
-      if (existing.name.toLowerCase() === lowerName) {
+      if (!existing.bot && existing.name.toLowerCase() === lowerName) {
         return {
           ok: false,
           code: 'DUPLICATE_NAME',
@@ -482,10 +541,35 @@ export class GameRoom {
       }
     }
 
+    this.clearBots();
+    const p = this.createPlayer(ws, name, primary);
+    this.markActivity();
+    this.players.set(p.id, p);
+    this.tokenToPlayerId.set(p.reconnectToken, p.id);
+    if (!this.players.has(this.ownerId)) this.ownerId = p.id;
+    this.fillBots();
+    this.emptySince = null;
+    this.readyToCleanup = false;
+    this.notice = undefined;
+
+    this.sendToPlayer(p, {
+      v: PROTOCOL_VERSION,
+      t: 'joined',
+      selfId: p.id,
+      reconnectToken: p.reconnectToken,
+      mode: this.mode,
+      room: this.buildRoomState(),
+      matchId: this.matchId,
+    });
+    this.broadcastRoomState();
+    return { ok: true, player: p };
+  }
+
+  private createPlayer(ws: SocketSender | null, name: string, primary: PrimaryWeaponId): ServerPlayer {
     const id = this.nextPlayerId++;
     const team = this.pickInitialTeam();
     const colorIndex = this.pickFreeColorIndex();
-    const token = generateReconnectToken();
+    const token = ws ? generateReconnectToken() : '';
     const p: ServerPlayer = {
       id,
       name,
@@ -539,27 +623,7 @@ export class GameRoom {
       damage: 0,
     };
 
-    this.markActivity();
-    this.players.set(id, p);
-    this.tokenToPlayerId.set(token, id);
-    if (this.ownerId === 0 || !this.players.has(this.ownerId)) {
-      this.ownerId = id;
-    }
-    this.emptySince = null;
-    this.readyToCleanup = false;
-    this.notice = undefined;
-
-    this.sendToPlayer(p, {
-      v: PROTOCOL_VERSION,
-      t: 'joined',
-      selfId: p.id,
-      reconnectToken: token,
-      mode: this.mode,
-      room: this.buildRoomState(),
-      matchId: this.matchId,
-    });
-    this.broadcastRoomState();
-    return { ok: true, player: p };
+    return p;
   }
 
   reconnectPlayer(ws: SocketSender, token: string): { ok: true; player: ServerPlayer } | { ok: false; code: string; message: string } {
@@ -602,6 +666,7 @@ export class GameRoom {
     p.input.slot = p.activeSlot;
     p.lastSlot = p.activeSlot;
     this.emptySince = null;
+    if (!this.ownerId) this.ownerId = p.id;
     this.markActivity();
 
     // If paused waiting for this player/team, resume immediately!
@@ -672,7 +737,7 @@ export class GameRoom {
     this.freezeInput(p);
     this.telemetry.disconnects++;
 
-    if (this.countConnected() === 0) {
+    if (!this.hasConnectedHuman()) {
       this.emptySince = Date.now();
     }
 
@@ -738,7 +803,7 @@ export class GameRoom {
     this.players.delete(playerId);
     const wasOwner = this.ownerId === playerId;
 
-    if (this.countConnected() === 0) {
+    if (!this.hasConnectedHuman()) {
       this.emptySince = Date.now();
     }
 
@@ -746,7 +811,7 @@ export class GameRoom {
     if (wasOwner) {
       let nextOwner: ServerPlayer | null = null;
       for (const candidate of this.players.values()) {
-        if (!candidate.connected) continue;
+        if (!candidate.connected || candidate.bot) continue;
         if (!nextOwner || candidate.joinedAt < nextOwner.joinedAt) {
           nextOwner = candidate;
         }
@@ -754,10 +819,12 @@ export class GameRoom {
       this.ownerId = nextOwner ? nextOwner.id : 0;
     }
 
-    if (this.players.size === 0) {
+    if (this.humanCount === 0) {
+      this.clearBots();
       this.readyToCleanup = true;
       return;
     }
+    if (this.phase === 'lobby' || this.phase === 'loading' || this.phase === 'countdown') this.fillBots();
 
     if (this.phase === 'loading' || this.phase === 'countdown') {
       this.resetAllReady();
@@ -878,7 +945,9 @@ export class GameRoom {
       case 'switch_team': {
         if (this.phase !== 'lobby' || this.gameMode === 'ffa') return;
         if (p.team === msg.team) return;
-        if (this.countTeam(msg.team) >= this.teamSize) {
+        const replacement = [...this.players.values()].find(pl => pl.bot && pl.team === msg.team);
+        if (replacement) replacement.team = p.team;
+        else if (this.countTeam(msg.team) >= this.teamSize) {
           this.sendToPlayer(p, {
             v: PROTOCOL_VERSION,
             t: 'error',
@@ -894,6 +963,23 @@ export class GameRoom {
         return;
       }
 
+      case 'set_bots': {
+        if (this.phase !== 'lobby') return;
+        if (p.id !== this.ownerId) {
+          this.sendToPlayer(p, { v: PROTOCOL_VERSION, t: 'error', code: 'NOT_OWNER', message: 'Only the host can configure bots.' });
+          return;
+        }
+        // Team games always need two complete teams. Team size controls bot count.
+        const count = this.gameMode === 'tdm' && msg.count !== 0 ? 'fill' : msg.count;
+        if (this.bots.count === count && this.bots.difficulty === msg.difficulty) return;
+        this.bots = { difficulty: msg.difficulty, count };
+        this.fillBots();
+        this.resetAllReady();
+        this.notice = count ? 'Bot settings updated. Readiness reset.' : 'Bots disabled. Readiness reset.';
+        this.broadcastRoomState();
+        return;
+      }
+
       case 'set_mode': {
         if (this.phase !== 'lobby') return;
         if (p.id !== this.ownerId) {
@@ -901,9 +987,11 @@ export class GameRoom {
           return;
         }
         if (this.gameMode === msg.mode) return;
+        this.clearBots();
         this.gameMode = msg.mode;
         if (msg.mode === 'tdm') {
           this.ffaRandomWeapons = false;
+          if (this.bots.count) this.bots.count = 'fill';
           // Ensure all connected players fit cleanly without ever kicking anyone!
           const neededTeamSize = Math.min(4, Math.max(this.teamSize, Math.ceil(this.players.size / 2))) as TeamSize;
           this.teamSize = neededTeamSize;
@@ -911,6 +999,7 @@ export class GameRoom {
           sorted.forEach((pl, idx) => { pl.team = (idx % 2) as TeamId; });
         }
         this.compiledMap = getCompiledMap(MAPS[this.mapId], this.getEffectiveTeamSize());
+        this.fillBots();
         this.resetAllReady();
         this.notice = `Mode changed to ${msg.mode === 'ffa' ? 'Free-For-All Deathmatch (2–8 players)' : 'Team Deathmatch'}. Readiness reset.`;
         this.broadcastRoomState();
@@ -942,17 +1031,18 @@ export class GameRoom {
         }
         const newSize = msg.teamSize;
         // Never silently remove players when changing size!
-        if (this.players.size > newSize * 2) {
+        if (this.humanCount > newSize * 2) {
           this.sendToPlayer(p, {
             v: PROTOCOL_VERSION,
             t: 'error',
             code: 'TOO_MANY_PLAYERS',
-            message: `Cannot switch to ${newSize}v${newSize} with ${this.players.size} players in the room (max ${newSize * 2}). No players were removed.`,
+            message: `Cannot switch to ${newSize}v${newSize} with ${this.humanCount} players in the room (max ${newSize * 2}). No players were removed.`,
           });
           return;
         }
-        const c0 = this.countTeam(0);
-        const c1 = this.countTeam(1);
+        const humans = [...this.players.values()].filter(pl => !pl.bot);
+        const c0 = humans.filter(pl => pl.team === 0).length;
+        const c1 = humans.length - c0;
         if (c0 > newSize || c1 > newSize) {
           this.sendToPlayer(p, {
             v: PROTOCOL_VERSION,
@@ -963,6 +1053,7 @@ export class GameRoom {
           return;
         }
         this.teamSize = newSize;
+        this.fillBots();
         this.compiledMap = getCompiledMap(MAPS[this.mapId], this.getEffectiveTeamSize());
         this.resetAllReady();
         this.notice = `Team size set to ${newSize}v${newSize}. Readiness reset.`;
@@ -1152,7 +1243,7 @@ export class GameRoom {
       p.hits = 0;
       p.headshots = 0;
       p.damage = 0;
-      p.loadedMatchId = -1;
+      p.loadedMatchId = p.bot ? this.matchId : -1;
       p.rematchReady = false;
       p.primary = p.pendingPrimary;
       p.nextRandomPrimary = null;
@@ -1234,6 +1325,7 @@ export class GameRoom {
     p.respawnTimer = 0;
     p.spawnProtectTimer = SPAWN_PROTECT_SEC;
     p.lastSpawnTick = this.tickCount;
+    p.bot?.spawn(this.compiledMap, p, this.gameMode);
     if (this.isRandomWeaponsActive()) {
       // Use server pre-rolled weapon from death (so respawn preview is 100% exact!), or roll fresh excluding previous
       p.primary =
@@ -1409,11 +1501,12 @@ export class GameRoom {
     this.pauseReason = undefined;
     this.pauseLeftSec = 0;
     this.lastResult = null;
+    this.fillBots();
     this.notice = keepRematchFlag
       ? 'Rematch lobby — everyone click Ready for the next match!'
       : 'Returned to lobby — choose map and ready up.';
     for (const p of this.players.values()) {
-      p.ready = false;
+      p.ready = !!p.bot;
       p.rematchReady = false;
       p.nextRandomPrimary = null;
       p.kills = 0;
@@ -1510,6 +1603,9 @@ export class GameRoom {
       return;
     }
 
+    // Hold a bot match while the last human's reconnect slot is reserved.
+    if (!this.hasConnectedHuman()) return;
+
     // Active combat tick!
     this.tickShotEvents = [];
 
@@ -1541,7 +1637,9 @@ export class GameRoom {
         }
       }
 
-      if (p.connected && p.inputQueue.length > 0) {
+      if (p.bot) {
+        p.bot.update(p, this.players, this.compiledMap, this.gameMode, this.bots.difficulty, this.tickCount, dt);
+      } else if (p.connected && p.inputQueue.length > 0) {
         const nextInp = p.inputQueue.shift()!;
         p.input.seq = nextInp.seq;
         p.input.mx = nextInp.mx;
@@ -1687,6 +1785,14 @@ export class GameRoom {
 
     for (const shooter of shooters) {
       this.resolveShot(shooter, pendingDamage);
+    }
+
+    // Practice targets take hits indefinitely. There are no eliminations,
+    // clock, win conditions or remote clients to wait for.
+    if (this.practice) {
+      if (this.tickShotEvents.length) this.broadcast({ v: PROTOCOL_VERSION, t: 'shots', ev: this.tickShotEvents });
+      this.broadcastSnapshots();
+      return;
     }
 
     // 4. Apply accumulated damage and resolve simultaneous kills
@@ -1963,7 +2069,7 @@ export class GameRoom {
 
     // Firing immediately ends spawn protection!
     shooter.spawnProtectTimer = 0;
-    shooter.ammo[shooter.activeSlot] = Math.max(0, shooter.ammo[shooter.activeSlot] - 1);
+    if (!this.practice?.endless) shooter.ammo[shooter.activeSlot] = Math.max(0, shooter.ammo[shooter.activeSlot] - 1);
     shooter.fireCooldown += wep.fireIntervalSec;
     shooter.firingFlashTimer = 0.09;
     shooter.shotSeq++;
@@ -1989,6 +2095,8 @@ export class GameRoom {
     }
 
     const hitOut: PlayerHitResult = { dist: Infinity, zone: 'torso' };
+    let practiceDamage = 0;
+    let practiceHeadshot = false;
     let anyPelletHit = false;
     const perTarget = new Map<number, { target: ServerPlayer; dmg: number; hs: boolean }>();
 
@@ -2030,6 +2138,33 @@ export class GameRoom {
         }
       }
 
+      // Practice uses the same pellet spread, cover trace, standing hitboxes
+      // and damage falloff as live combat. Only the closest plate can score.
+      if (this.practice) {
+        let plate;
+        for (const target of this.practice.targets) {
+          if (raycastPlayerHitbox(ox, oy, oz, dx, dy, dz, bestDist,
+              target.x, 0, target.z, 0, false, hitOut) && hitOut.dist < bestDist) {
+            plate = target;
+            bestDist = hitOut.dist;
+            hitZone = hitOut.zone;
+          }
+        }
+        if (plate) {
+          plate.lastHitTick = this.tickCount;
+          const head = hitZone === 'head';
+          const damage = computeWeaponDamage(wep, bestDist, hitZone);
+          shooter.hits++;
+          if (head) shooter.headshots++;
+          shooter.damage += damage;
+          practiceDamage += damage;
+          practiceHeadshot ||= head;
+          hitTypes.push(head ? 3 : 2);
+          ends.push(qPos(ox + dx * bestDist), qPos(oy + dy * bestDist), qPos(oz + dz * bestDist));
+          continue;
+        }
+      }
+
       ends.push(
         qPos(ox + dx * bestDist),
         qPos(oy + dy * bestDist),
@@ -2065,6 +2200,11 @@ export class GameRoom {
       }
     }
 
+    if (practiceDamage) {
+      this.sendToPlayer(shooter, {
+        v: PROTOCOL_VERSION, t: 'hit_confirm', tid: -1, dmg: practiceDamage, hs: practiceHeadshot, kill: false,
+      });
+    }
     if (anyPelletHit) {
       for (const entry of perTarget.values()) {
         pendingDamage.push({
@@ -2393,7 +2533,7 @@ export class RoomManager {
     let total = 0;
     for (const r of this.rooms.values()) {
       for (const p of r.players.values()) {
-        if (p.connected) total++;
+        if (p.connected && !p.bot) total++;
       }
     }
     return total;

@@ -1,6 +1,11 @@
 export type TeamId = 0 | 1; // 0 = Cyan (triangle), 1 = Amber (diamond)
 export type GameMode = 'tdm' | 'ffa';
 export type TeamSize = 1 | 2 | 3 | 4;
+export type BotDifficulty = 'easy' | 'normal' | 'hard';
+export interface BotSettings {
+  difficulty: BotDifficulty;
+  count: number | 'fill';
+}
 export type MapId =
   | 'net-yard'
   | 'monsoon-market'
@@ -162,6 +167,7 @@ export interface MapDefinition {
 }
 
 export interface LobbyPlayerInfo {
+  bot?: boolean;
   id: number;
   name: string;
   team: TeamId;
@@ -176,6 +182,8 @@ export interface LobbyPlayerInfo {
 }
 
 export interface RoomStatePayload {
+  /** Omitted by hosts that do not support bots. */
+  bots?: BotSettings;
   code: string;
   mode: GameMode;
   mapId: MapId;
@@ -290,6 +298,7 @@ export type ClientMessage =
   | { v: number; t: 'set_mode'; mode: GameMode }
   | { v: number; t: 'set_map'; mapId: MapId }
   | { v: number; t: 'set_team_size'; teamSize: TeamSize }
+  | ({ v: number; t: 'set_bots' } & BotSettings)
   | { v: number; t: 'set_friendly_fire'; enabled: boolean }
   | { v: number; t: 'set_ffa_random_weapons'; enabled: boolean }
   | { v: number; t: 'switch_team'; team: TeamId }

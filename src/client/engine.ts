@@ -36,6 +36,7 @@ import {
   type MoveState,
 } from '../shared/physics.js';
 import type {
+  ClientMessage,
   GameMode,
   LobbyPlayerInfo,
   MapId,
@@ -53,6 +54,7 @@ import { spatialCue } from './mapAudio.js';
 import { ImpactEffects } from './impactEffects.js';
 import { InputController, type SampledInput } from './controls.js';
 import type { NetworkClient } from './network.js';
+import type { TrainingRange } from './trainingRange.js';
 import { RemotePlayerModel } from './playerModel.js';
 import { PlayerAssets } from './modelAssets.js';
 import { FramePacing } from './framePacing.js';
@@ -180,6 +182,7 @@ export class GameEngine {
   private hemiLight: THREE.HemisphereLight;
   private currentWorld: BuiltWorld | null = null;
   private currentMapId: MapId = 'net-yard';
+  private training: TrainingRange | null = null;
   private currentTeamSize: TeamSize = 1;
   private gameMode: GameMode = 'tdm';
   private compiledMap: CompiledMap;
@@ -486,8 +489,8 @@ export class GameEngine {
     }
     this.currentMapId = mapId;
     this.currentTeamSize = teamSize;
-    const def = MAPS[mapId];
-    this.compiledMap = getCompiledMap(def, teamSize);
+    this.compiledMap = this.training?.map ?? getCompiledMap(MAPS[mapId], teamSize);
+    const def = this.compiledMap.def;
 
     // Apply sky lighting & fog
     this.scene.fog = new THREE.Fog(def.sky.fogColor, def.sky.fogNear, def.sky.fogFar);
@@ -662,8 +665,31 @@ export class GameEngine {
     }
   }
 
-  setControlsEnabled(enabled: boolean, touchMode: boolean): void {
+  private offlinePaused = false;
+
+  setControlsEnabled(enabled: boolean, touchMode: boolean, offlinePaused = false): void {
+    this.offlinePaused = offlinePaused;
+    if (this.training) this.training.paused = !enabled;
     this.input.setActive(enabled, touchMode);
+  }
+
+  setTraining(range: TrainingRange | null, menuMap: MapId = 'net-yard'): void {
+    const restart = this.training !== null && range !== null;
+    this.training = range;
+    this.resetInputStream();
+    this.liveStats.clear();
+    this.cameraShake = 0;
+    if (range) {
+      this.loadMap('net-yard', 1, !restart);
+      this.syncRoomState(range.room.buildRoomState(), range.player.id);
+      range.room.broadcastSnapshots();
+    } else {
+      this.loadMap(menuMap, 4, true);
+    }
+  }
+
+  private sendInput(msg: Extract<ClientMessage, { t: 'input' }>): boolean {
+    return this.training ? this.training.send(msg) : this.network.send(msg);
   }
 
   // A new or reconnected socket starts a new sequence on the server. Do not
@@ -1096,7 +1122,7 @@ export class GameEngine {
   }
 
   private canAct(): boolean {
-    return this.selfAlive && (this.phase === 'playing' || this.phase === 'sudden_death');
+    return !this.offlinePaused && !this.training?.paused && this.selfAlive && (this.phase === 'playing' || this.phase === 'sudden_death');
   }
 
   private sendPendingActions(sample: SampledInput, nowMs: number): void {
@@ -1105,7 +1131,7 @@ export class GameEngine {
     if (!fire && !reload) return;
     // The regular tick still owns movement and jump. Reusing the same edge
     // counters on that tick prevents a second shot for a single press.
-    if (!this.network.send({
+    if (!this.sendInput({
       ...sample,
       v: PROTOCOL_VERSION,
       t: 'input',
@@ -1244,7 +1270,7 @@ export class GameEngine {
         this.lastReloadEdgeSent = sampledNow.rEdge;
         this.lastFireEdgeSent = sampledNow.fEdge;
 
-        this.network.send({
+        this.sendInput({
           v: PROTOCOL_VERSION,
           t: 'input',
           seq,
@@ -1293,6 +1319,9 @@ export class GameEngine {
           },
           SERVER_DT
         );
+        // Tick only after the predicted move is queued so that the synchronous
+        // local snapshot can acknowledge it without replaying it twice.
+        this.training?.tick();
       }
 
       this.sendPendingActions(sampledNow, nowMs);

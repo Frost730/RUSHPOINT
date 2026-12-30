@@ -60,6 +60,61 @@ async function main() {
   const phoneErrors: string[] = [];
 
   try {
+    // Exercise the normal web menu on a fresh touch device with no saved session.
+    const startup = await phoneBrowser.newPage({
+      viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true,
+    });
+    startup.on('pageerror', e => phoneErrors.push(String(e)));
+    let rangeSockets = 0;
+    startup.on('websocket', () => rangeSockets++);
+    await startup.goto(hostUrl);
+    await startup.waitForSelector('#btn-training');
+    await startup.waitForLoadState('networkidle');
+    await startup.context().setOffline(true);
+    await startup.tap('#btn-training');
+    await startup.waitForSelector('.in-range.endless');
+    await startup.tap('#touch-aim');
+    await startup.tap('#touch-fire-right');
+    await startup.waitForFunction(() => Number(document.querySelector('#range-damage')?.textContent) > 0);
+    await startup.tap('#touch-menu');
+    await startup.tap('[data-range-weapon="sniper"]');
+    await startup.tap('[data-target-mode="moving"]');
+    await startup.tap('[data-range-ammo="reload"]');
+    await startup.tap('#btn-range-restart');
+    await startup.waitForFunction(() => document.querySelector('.in-range:not(.endless) #range-hits')?.textContent === '0/0'
+      && document.querySelector('#hud-wep-name')?.textContent === 'SNIPER');
+    await startup.tap('#touch-menu');
+    await startup.waitForSelector('[data-target-mode="moving"].active');
+    await startup.tap('#btn-pause-leave');
+    await startup.waitForSelector('#btn-create-room');
+    if (rangeSockets || await startup.locator('.in-range').count()) throw new Error('Training did not stay isolated');
+    console.log('Offline training, scoring, restart and return to menu passed');
+    await startup.tap('#btn-bots');
+    await startup.tap('[data-team-size="4"]');
+    await startup.tap('[data-bot-level="hard"]');
+    await startup.waitForSelector('[data-bot-level="hard"].active');
+    if (await startup.locator('.slot-row:not(.empty)').count() !== 8) throw new Error('Offline 4v4 roster incomplete');
+    await startup.tap('[data-lobby-mode="ffa"]');
+    await startup.tap('[data-bot-count="6"]');
+    if (await startup.locator('.slot-row:not(.empty)').count() !== 7) throw new Error('FFA bot count failed');
+    await startup.tap('#btn-start-match');
+    await startup.waitForFunction(() => document.querySelector('#hud-clock')?.textContent?.startsWith('5:'));
+    await startup.tap('#touch-menu');
+    await startup.waitForSelector('#btn-pause-resume');
+    const frozen = await startup.locator('#hud-clock').textContent();
+    await startup.waitForTimeout(1300);
+    if (frozen !== await startup.locator('#hud-clock').textContent()) throw new Error('Offline timer ran while paused');
+    await startup.tap('#btn-pause-resume');
+    await startup.waitForFunction(time => document.querySelector('#hud-clock')?.textContent !== time, frozen);
+    await startup.tap('#touch-menu');
+    await startup.tap('#btn-pause-leave');
+    await startup.waitForSelector('#btn-create-room');
+    if (rangeSockets || await startup.evaluate(() => sessionStorage.getItem('rushpoint_session_v1'))) {
+      throw new Error('Offline play opened a socket or saved a multiplayer session');
+    }
+    console.log('Offline bot lobby, FFA, match, pause and teardown passed');
+    await startup.close();
+
     await verifyCombatFeedback(browser);
 
     // 1. Desktop Browser Context (1280x720) — fresh cache
