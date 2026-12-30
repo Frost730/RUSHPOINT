@@ -210,6 +210,9 @@ export function parseClientMessage(raw: unknown): { ok: true; msg: ClientMessage
       const rEdge = typeof o.rEdge === 'number' && Number.isInteger(o.rEdge) && o.rEdge >= 0 ? o.rEdge : 0;
       const fEdge = typeof o.fEdge === 'number' && Number.isInteger(o.fEdge) && o.fEdge >= 0 ? o.fEdge : 0;
       const slot: 0 | 1 = o.slot === 1 ? 1 : 0;
+      if (o.seenTick !== undefined && !(typeof o.seenTick === 'number' && Number.isSafeInteger(o.seenTick) && o.seenTick >= 0)) {
+        return { ok: false, error: 'Invalid snapshot tick' };
+      }
       const rTick =
         typeof o.rTick === 'number' && Number.isFinite(o.rTick) && o.rTick >= 0 && o.rTick <= 1e9
           ? Math.round(o.rTick * 100) / 100
@@ -218,6 +221,7 @@ export function parseClientMessage(raw: unknown): { ok: true; msg: ClientMessage
         ok: true,
         msg: {
           v: PROTOCOL_VERSION, t, seq: o.seq, mx, mz, yaw, pitch, flags, jEdge, rEdge, fEdge, slot, rTick,
+          ...(o.seenTick !== undefined ? { seenTick: o.seenTick } : {}),
           ...(o.actionOnly === true ? { actionOnly: true } : {}),
         },
       };

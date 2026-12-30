@@ -442,10 +442,11 @@ export class GameRoom {
     p.input.mx = 0;
     p.input.mz = 0;
     p.input.flags = 0;
-    // Discard a press buffered during the weapon draw on death or disconnect.
+    // Discard presses buffered during a draw or behind queued movement.
+    // Later samples repeat the same cumulative counter, even after release.
+    for (const queued of p.inputQueue) p.input.fEdge = Math.max(p.input.fEdge, queued.fEdge);
     p.lastFireEdge = p.input.fEdge;
     p.inputQueue = [];
-    p.lastRecvSeq = p.lastSeq;
     p.move.vx = 0;
     p.move.vz = 0;
     p.move.sprinting = false;
@@ -1076,10 +1077,16 @@ export class GameRoom {
       }
 
       case 'input': {
-        if (!p.alive || (this.phase !== 'playing' && this.phase !== 'sudden_death')) return;
+        if (this.phase !== 'playing' && this.phase !== 'sudden_death') return;
         // Reject stale/duplicate sequence numbers cleanly
         if (msg.seq <= p.lastRecvSeq) return;
         p.lastRecvSeq = msg.seq;
+        // A press can be in flight at death, or arrive after a stalled connection
+        // resumes in the next life. Consume its counter without applying its flags.
+        if (!p.alive || (msg.seenTick !== undefined && msg.seenTick < p.lastSpawnTick)) {
+          p.lastFireEdge = p.input.fEdge = Math.max(p.input.fEdge, msg.fEdge);
+          return;
+        }
         if (msg.actionOnly) {
           // A sub-tick press updates the most recent sample. It never adds
           // movement time, consumes a jump, or acknowledges queued moves early.

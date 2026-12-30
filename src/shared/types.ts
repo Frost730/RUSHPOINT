@@ -316,6 +316,7 @@ export type ClientMessage =
       rEdge: number; // monotonic edge counter for reload
       fEdge: number; // monotonic edge counter for semi-auto fire click
       slot: 0 | 1; // 0 primary, 1 secondary
+      seenTick?: number; // newest snapshot received when sampling this input
       rTick: number; // server tick client interpolated/viewed for lag comp
     };
 

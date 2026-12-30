@@ -129,6 +129,56 @@ test('idle time cannot bank a faster burst and the pistol follows its configured
   assert.deepEqual(shots, [0, 5, 10, 14, 19]);
 });
 
+for (const timing of ['queued at death', 'received while dead', 'delayed past respawn'] as const) {
+  test(`a fire press ${timing} cannot fire in the next life`, () => {
+    const { room, player, guest } = match('carbine');
+    let seq = 0;
+    const input = (fEdge: number, flags = 0, seenTick?: number, actionOnly = false) => {
+      const parsed = parseClientMessage({
+        v, t: 'input', seq: ++seq, mx: 0, mz: 0, yaw: player.yaw, pitch: 0,
+        jEdge: 0, rEdge: 0, fEdge, flags, slot: 0, rTick: 0, seenTick, actionOnly,
+      });
+      assert.ok(parsed.ok);
+      room.handleMessage(player.id, parsed.msg);
+    };
+    const oldTick = room.tickCount;
+    if (timing === 'queued at death') {
+      input(0);
+      input(0);
+      input(1, INPUT_FIRE, oldTick, true);
+    }
+
+    // Kill on the first movement tick, before the second queued sample runs.
+    Object.assign(player.move, { x: 3, y: 0, z: 12.6 });
+    Object.assign(guest.move, { x: -3, y: 0, z: 12.6 });
+    player.spawnProtectTimer = 0;
+    player.hp = 1;
+    guest.input.yaw = -Math.PI / 2;
+    guest.input.pitch = -0.05;
+    guest.input.fEdge++;
+    room.tick();
+    assert.equal(player.alive, false);
+    if (timing === 'received while dead') input(1, INPUT_FIRE, undefined, true);
+    room.tick(player.respawnTimer + 0.01);
+    assert.ok(player.alive);
+    const full = player.ammo[0];
+    if (timing === 'delayed past respawn') input(1, INPUT_FIRE, oldTick);
+    input(1, 0, room.tickCount);
+    room.tick();
+    room.tick();
+    assert.equal(player.shotSeq, 0);
+    assert.equal(player.ammo[0], full);
+    assert.ok(player.spawnProtectTimer > 0);
+
+    // A fresh tap with an older interpolation tick still fires immediately.
+    input(2, INPUT_FIRE, room.tickCount, true);
+    room.tick();
+    assert.equal(player.shotSeq, 1);
+    assert.equal(player.ammo[0], full - 1);
+    assert.equal(player.spawnProtectTimer, 0);
+  });
+}
+
 test('immediate actions preserve queued movement, jump edges and acknowledgement order', () => {
   const { room, player } = match('carbine');
   const move = { v, t: 'input', mx: 0, mz: 1, yaw: 0, pitch: 0, flags: INPUT_SPRINT,
